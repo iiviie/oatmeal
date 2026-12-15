@@ -123,7 +123,9 @@ class OatmealApp {
         this.activeRecording.elapsedSec = levels.elapsedSec;
         this.updateTrayTitle();
       }
-      this.mainWindow?.webContents.send('oatmeal:levels', levels);
+      if (this.mainWindow && !this.mainWindow.isDestroyed()) {
+        this.mainWindow.webContents.send('oatmeal:levels', levels);
+      }
     });
 
     this.registerMediaProtocol();
@@ -594,8 +596,10 @@ class OatmealApp {
     };
 
     this.positionAlertTopRight();
-    this.alertWindow?.webContents.send('oatmeal:alert-state', this.countdownState);
-    this.alertWindow?.showInactive();
+    if (this.alertWindow && !this.alertWindow.isDestroyed()) {
+      this.alertWindow.webContents.send('oatmeal:alert-state', this.countdownState);
+      this.alertWindow.showInactive();
+    }
 
     this.countdownInterval = setInterval(() => {
       if (!this.countdownState || this.countdownState.phase !== 'countdown') {
@@ -604,7 +608,9 @@ class OatmealApp {
       }
       const remaining = Math.max(0, deadline - Date.now());
       this.countdownState = { ...this.countdownState, remainingMs: remaining };
-      this.alertWindow?.webContents.send('oatmeal:alert-state', this.countdownState);
+      if (this.alertWindow && !this.alertWindow.isDestroyed()) {
+        this.alertWindow.webContents.send('oatmeal:alert-state', this.countdownState);
+      }
 
       if (remaining <= 0) {
         this.clearAlertTimers();
@@ -644,7 +650,9 @@ class OatmealApp {
       totalSec: 5,
       remainingMs: 0,
     };
-    this.alertWindow?.webContents.send('oatmeal:alert-state', this.countdownState);
+    if (this.alertWindow && !this.alertWindow.isDestroyed()) {
+      this.alertWindow.webContents.send('oatmeal:alert-state', this.countdownState);
+    }
 
     this.alertDismissTimer = setTimeout(() => {
       this.dismissAlertImmediate();
@@ -663,8 +671,10 @@ class OatmealApp {
     this.clearAlertTimers();
     this.countdownState = null;
     this.countdownMeeting = null;
-    this.alertWindow?.webContents.send('oatmeal:alert-state', null);
-    this.alertWindow?.hide();
+    if (this.alertWindow && !this.alertWindow.isDestroyed()) {
+      this.alertWindow.webContents.send('oatmeal:alert-state', null);
+      this.alertWindow.hide();
+    }
   }
 
   private clearAlertTimers(): void {
@@ -844,7 +854,9 @@ class OatmealApp {
       } else {
         this.activeTranscriptions.set(recordingId, progress);
       }
-      this.mainWindow?.webContents.send('oatmeal:transcription-progress', progress);
+      if (this.mainWindow && !this.mainWindow.isDestroyed()) {
+        this.mainWindow.webContents.send('oatmeal:transcription-progress', progress);
+      }
       this.broadcastState();
     };
 
@@ -991,8 +1003,9 @@ class OatmealApp {
   }
 
   private broadcastState(): void {
+    if (!this.mainWindow || this.mainWindow.isDestroyed()) return;
     const snap = this.buildStateSnapshot();
-    this.mainWindow?.webContents.send('oatmeal:state', snap);
+    this.mainWindow.webContents.send('oatmeal:state', snap);
   }
 
   private registerIpcHandlers(): void {

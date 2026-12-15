@@ -10,7 +10,7 @@ const DEFAULT_PEAKS: WaveformPeaks = {
 };
 
 export function getDefaultRecordingsDir(): string {
-  return path.join(os.homedir(), 'Oatmeal');
+  return path.join(os.homedir(), 'Documents', 'Oatmeal');
 }
 
 export function getDefaultSettings(): AppSettings {
@@ -61,7 +61,16 @@ export class LocalStorage {
     try {
       if (fs.existsSync(this.settingsPath)) {
         const parsed = JSON.parse(fs.readFileSync(this.settingsPath, 'utf-8'));
-        return { ...defaults, ...parsed };
+        const merged: AppSettings = { ...defaults, ...parsed };
+        // Avoid collision with ~/oatmeal source repo on case-insensitive macOS APFS
+        if (
+          merged.recordingsDir &&
+          merged.recordingsDir.toLowerCase() === path.join(os.homedir(), 'oatmeal').toLowerCase() &&
+          fs.existsSync(path.join(merged.recordingsDir, '.git'))
+        ) {
+          merged.recordingsDir = defaults.recordingsDir;
+        }
+        return merged;
       }
     } catch {
       // ignore corrupted settings and reset to defaults

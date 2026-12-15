@@ -356,7 +356,6 @@ export const App: React.FC = () => {
         onUpdateSettings={handleUpdateSettings}
         onRequestPermission={(kind) => void window.oatmeal.requestPermission(kind)}
         onOpenFolder={() => void window.oatmeal.openRecordingsFolder()}
-        onSimulateMeeting={(source) => void window.oatmeal.simulateMeeting(source)}
       />
     </div>
   );

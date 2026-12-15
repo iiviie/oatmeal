@@ -77,8 +77,18 @@ ditto "$ROOT_DIR/dist-electron" "$APP_RES/dist-electron"
 cp "$ROOT_DIR/native/bin/oatmeal-helper" "$APP_BUNDLE/Contents/Resources/native/oatmeal-helper"
 chmod +x "$APP_BUNDLE/Contents/Resources/native/oatmeal-helper"
 
-echo "==> Signing Oatmeal.app (ad-hoc)..."
-codesign --force --deep --sign - "$APP_BUNDLE"
+SIGN_IDENTITY="${OATMEAL_SIGN_IDENTITY:-}"
+if [ -z "$SIGN_IDENTITY" ]; then
+  SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development:|Developer ID Application:/ {print $2; exit}' || true)"
+fi
+
+if [ -n "$SIGN_IDENTITY" ]; then
+  echo "==> Signing Oatmeal.app with persistent identity: $SIGN_IDENTITY"
+  codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
+else
+  echo "==> Signing Oatmeal.app (ad-hoc — set OATMEAL_SIGN_IDENTITY for persistent TCC permissions)..."
+  codesign --force --deep --sign - "$APP_BUNDLE"
+fi
 
 rm -rf "$ICON_WORK"
 echo "==> Built $APP_BUNDLE"

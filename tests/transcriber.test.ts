@@ -4,6 +4,7 @@ import path from 'path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   cleanTranscriptText,
+  filterSilentSegments,
   hasAudibleEnergy,
   mergeDualStemTranscripts,
   parseWhisperJson,
@@ -29,6 +30,8 @@ describe('transcriber utilities', () => {
     expect(cleanTranscriptText('[BLANK_AUDIO]')).toBe('');
     expect(cleanTranscriptText('(music)')).toBe('');
     expect(cleanTranscriptText('Thank you.')).toBe('');
+    expect(cleanTranscriptText('you')).toBe('');
+    expect(cleanTranscriptText('You.')).toBe('');
     expect(cleanTranscriptText('Haan, kal subah deploy kar denge API ko.')).toBe(
       'Haan, kal subah deploy kar denge API ko.'
     );
@@ -112,23 +115,50 @@ describe('transcriber utilities', () => {
     expect(parsed[0].text).toBe('Hello टीम, ready?');
   });
 
-  it('detects silent vs audible WAV files accurately', () => {
+  it('detects silent vs audible WAV files and filters ghost segments on silence', () => {
     const dir = makeTempDir();
     const silentWav = path.join(dir, 'silent.wav');
     const loudWav = path.join(dir, 'loud.wav');
 
-    // 8KB zeroed PCM buffer -> silent
-    fs.writeFileSync(silentWav, Buffer.alloc(8192));
+    const makeWavHeader = (dataBytes: number, sampleRate = 16000, channels = 1) => {
+      const hdr = Buffer.alloc(44);
+      hdr.write('RIFF', 0);
+      hdr.writeUInt32LE(36 + dataBytes, 4);
+      hdr.write('WAVE', 8);
+      hdr.write('fmt ', 12);
+      hdr.writeUInt32LE(16, 16);
+      hdr.writeUInt16LE(1, 20);
+      hdr.writeUInt16LE(channels, 22);
+      hdr.writeUInt32LE(sampleRate, 24);
+      hdr.writeUInt32LE(sampleRate * channels * 2, 28);
+      hdr.writeUInt16LE(channels * 2, 32);
+      hdr.writeUInt16LE(16, 34);
+      hdr.write('data', 36);
+      hdr.writeUInt32LE(dataBytes, 40);
+      return hdr;
+    };
 
-    // 8KB PCM buffer with signal amplitude -> audible
-    const loud = Buffer.alloc(8192);
-    for (let i = 44; i + 1 < loud.length; i += 2) {
-      loud.writeInt16LE(4000, i);
+    // 1 second of 16kHz mono silence with one single stray click sample -> still silent!
+    const silentData = Buffer.alloc(16000 * 2);
+    silentData.writeInt16LE(500, 100); // single stray click
+    fs.writeFileSync(silentWav, Buffer.concat([makeWavHeader(silentData.length), silentData]));
+
+    // 1 second of 16kHz mono audio: first 0.5s silent, second 0.5s loud
+    const mixedData = Buffer.alloc(16000 * 2);
+    for (let i = 8000 * 2; i + 1 < mixedData.length; i += 2) {
+      mixedData.writeInt16LE(4000, i);
     }
-    fs.writeFileSync(loudWav, loud);
+    fs.writeFileSync(loudWav, Buffer.concat([makeWavHeader(mixedData.length), mixedData]));
 
     expect(hasAudibleEnergy(silentWav)).toBe(false);
     expect(hasAudibleEnergy(loudWav)).toBe(true);
+
+    const filtered = filterSilentSegments(loudWav, [
+      { id: 'ghost', speaker: 'them', startSec: 0, endSec: 0.45, text: 'hello' },
+      { id: 'real', speaker: 'them', startSec: 0.55, endSec: 1.0, text: 'real speech' },
+    ]);
+    expect(filtered).toHaveLength(1);
+    expect(filtered[0].id).toBe('real');
   });
 
   it('persists and reloads transcript.json via LocalStorage', () => {

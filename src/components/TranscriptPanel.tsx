@@ -134,7 +134,9 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
         <div className="transcript-list">
           {transcript.segments.map((seg) => {
             const isActive =
-              currentTimeSec >= seg.startSec && currentTimeSec <= seg.endSec + 0.35;
+              currentTimeSec > 0.05 &&
+              currentTimeSec >= seg.startSec &&
+              currentTimeSec <= seg.endSec + 0.35;
             return (
               <div
                 key={seg.id}

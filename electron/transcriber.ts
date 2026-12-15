@@ -27,7 +27,8 @@ const HALLUCINATION_PATTERNS = [
   /^\[.*\]$/,
   /^\(.*\)$/,
   /^♪+$/,
-  /^(thank you\.?|thanks for watching\.?|bye\.?|subtitles by.*)$/i,
+  /^\.+$/,
+  /^(you\.?|thank you\.?|thanks for watching\.?|thank you for watching\.?|bye\.?|goodbye\.?|subtitles by.*|amara\.org.*)$/i,
 ];
 
 // MARK: - Binary Resolution (works cleanly inside packaged .app bundles where PATH is minimal)
@@ -145,27 +146,60 @@ export function mergeDualStemTranscripts(
 // MARK: - Audio Silence Check & 16kHz Preparation
 
 /**
- * Inspects a PCM WAV file quickly to see if it contains any audible energy
- * (avoids wasting GPU time or getting Whisper silence hallucinations on silent stems).
+ * Inspects a 16-bit PCM WAV file using 100ms RMS windows to determine if it contains
+ * sustained audible speech/audio (ignoring brief single-sample clicks or digital noise).
  */
-export function hasAudibleEnergy(wavPath: string, peakThreshold = 0.004): boolean {
+export function hasAudibleEnergy(
+  wavPath: string,
+  rmsThreshold = 0.008,
+  minActiveWindows = 2
+): boolean {
   if (!fs.existsSync(wavPath)) return false;
   const stat = fs.statSync(wavPath);
   if (stat.size <= 4096) return false;
 
   const fd = fs.openSync(wavPath, 'r');
   try {
-    const chunkSize = 65536;
-    const buf = Buffer.alloc(chunkSize);
-    // Sample up to 32 slices across the file
-    const dataBytes = stat.size - 44;
-    const step = Math.max(chunkSize, Math.floor(dataBytes / 32));
-    for (let offset = 44; offset < stat.size; offset += step) {
-      const bytesRead = fs.readSync(fd, buf, 0, Math.min(chunkSize, stat.size - offset), offset);
+    const header = Buffer.alloc(44);
+    if (fs.readSync(fd, header, 0, 44, 0) < 44) return false;
+    const channels = Math.max(1, header.readUInt16LE(22) || 1);
+    const sampleRate = Math.max(8000, header.readUInt32LE(24) || 48000);
+    const bytesPerSample = Math.max(2, (header.readUInt16LE(34) || 16) / 8);
+    const frameBytes = channels * bytesPerSample;
+
+    // 100ms window
+    const windowFrames = Math.max(800, Math.floor(sampleRate * 0.1));
+    const windowBytes = windowFrames * frameBytes;
+    const buf = Buffer.alloc(windowBytes);
+
+    const dataStart = 44;
+    const dataBytes = stat.size - dataStart;
+    if (dataBytes <= 0) return false;
+
+    // Sample up to 120 windows evenly across the recording
+    const totalWindows = Math.max(1, Math.floor(dataBytes / windowBytes));
+    const windowStep = Math.max(1, Math.floor(totalWindows / 120));
+    let activeWindows = 0;
+
+    for (let w = 0; w < totalWindows; w += windowStep) {
+      const offset = dataStart + w * windowBytes;
+      const toRead = Math.min(windowBytes, stat.size - offset);
+      if (toRead < frameBytes * 100) break;
+      const bytesRead = fs.readSync(fd, buf, 0, toRead, offset);
+
+      let sumSq = 0;
+      let count = 0;
+      // Step by 2 samples for speed
       for (let i = 0; i + 1 < bytesRead; i += 4) {
-        const sample = Math.abs(buf.readInt16LE(i)) / 32768;
-        if (sample >= peakThreshold) {
-          return true;
+        const s = buf.readInt16LE(i) / 32768;
+        sumSq += s * s;
+        count++;
+      }
+      if (count > 0) {
+        const rms = Math.sqrt(sumSq / count);
+        if (rms >= rmsThreshold) {
+          activeWindows++;
+          if (activeWindows >= minActiveWindows) return true;
         }
       }
     }
@@ -173,6 +207,54 @@ export function hasAudibleEnergy(wavPath: string, peakThreshold = 0.004): boolea
   } finally {
     fs.closeSync(fd);
   }
+}
+
+/**
+ * Computes the RMS energy of a 16kHz mono 16-bit PCM WAV within [startSec, endSec].
+ */
+export function computeSegmentRMS16kMono(
+  wavPath: string,
+  startSec: number,
+  endSec: number
+): number {
+  if (!fs.existsSync(wavPath)) return 0;
+  const stat = fs.statSync(wavPath);
+  const dataStart = 44;
+  const sampleRate = 16000;
+  const bytesPerFrame = 2;
+
+  const startByte = dataStart + Math.max(0, Math.floor(startSec * sampleRate)) * bytesPerFrame;
+  const endByte = Math.min(
+    stat.size,
+    dataStart + Math.max(Math.floor(startSec * sampleRate) + 1600, Math.ceil(endSec * sampleRate)) * bytesPerFrame
+  );
+  const length = endByte - startByte;
+  if (length <= 0) return 0;
+
+  const fd = fs.openSync(wavPath, 'r');
+  try {
+    const cap = Math.min(length, 16000 * 2 * 10); // cap at 10s sample per segment
+    const buf = Buffer.alloc(cap);
+    const bytesRead = fs.readSync(fd, buf, 0, cap, startByte);
+    let sumSq = 0;
+    let count = 0;
+    for (let i = 0; i + 1 < bytesRead; i += 2) {
+      const s = buf.readInt16LE(i) / 32768;
+      sumSq += s * s;
+      count++;
+    }
+    return count > 0 ? Math.sqrt(sumSq / count) : 0;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+export function filterSilentSegments(
+  wav16kPath: string,
+  segments: TranscriptSegment[],
+  minRms = 0.0055
+): TranscriptSegment[] {
+  return segments.filter((seg) => computeSegmentRMS16kMono(wav16kPath, seg.startSec, seg.endSec) >= minRms);
 }
 
 async function convertTo16kMonoWav(
@@ -463,7 +545,7 @@ export class TranscriberService {
       await convertTo16kMonoWav(ffmpegPath, recording.files.mic, mic16k);
       const outPrefix = path.join(workDir, 'mic_out');
       await this.execWhisper(whisperCli, modelPath, mic16k, outPrefix, langFlag, promptText);
-      micSegments = parseWhisperJson(`${outPrefix}.json`, 'you');
+      micSegments = filterSilentSegments(mic16k, parseWhisperJson(`${outPrefix}.json`, 'you'));
     }
 
     if (hasSys && recording.files.system) {
@@ -476,7 +558,7 @@ export class TranscriberService {
       await convertTo16kMonoWav(ffmpegPath, recording.files.system, sys16k);
       const outPrefix = path.join(workDir, 'sys_out');
       await this.execWhisper(whisperCli, modelPath, sys16k, outPrefix, langFlag, promptText);
-      sysSegments = parseWhisperJson(`${outPrefix}.json`, 'them');
+      sysSegments = filterSilentSegments(sys16k, parseWhisperJson(`${outPrefix}.json`, 'them'));
     }
 
     emitProgress({
@@ -517,6 +599,7 @@ export class TranscriberService {
         promptText,
         '-nth',
         '0.65',
+        '-sns',
         '-t',
         '6',
         '-oj',

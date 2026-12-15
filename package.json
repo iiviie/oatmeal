@@ -9,6 +9,8 @@
     "build:electron": "tsc -p tsconfig.main.json",
     "build:renderer": "vite build",
     "build": "npm run build:native && npm run build:electron && npm run build:renderer",
+    "package:mac": "bash scripts/package-mac.sh",
+    "install:app": "bash scripts/package-mac.sh --install",
     "dev": "npm run build:native && npm run build:electron && concurrently -k \"vite --port 5179\" \"wait-on http://localhost:5179 && ELECTRON_DEV_URL=http://localhost:5179 electron .\"",
     "start": "npm run build && electron .",
     "test": "vitest run",

@@ -2,6 +2,43 @@ export type MeetingSource = 'google-meet' | 'slack-huddle' | 'manual';
 
 export type AudioTrackMode = 'all' | 'system' | 'mic';
 
+export type SpeakerRole = 'you' | 'them';
+
+export type TranscriptionProvider = 'local-whisper' | 'sarvam';
+
+export type TranscriptionLanguage = 'hinglish' | 'en' | 'hi';
+
+export interface TranscriptSegment {
+  id: string;
+  speaker: SpeakerRole;
+  startSec: number;
+  endSec: number;
+  text: string;
+}
+
+export interface TranscriptData {
+  segments: TranscriptSegment[];
+  provider: TranscriptionProvider;
+  language: TranscriptionLanguage;
+  modelLabel: string;
+  createdAt: number;
+}
+
+export interface TranscriptionProgress {
+  recordingId: string;
+  status:
+    | 'downloading-model'
+    | 'preparing'
+    | 'transcribing-mic'
+    | 'transcribing-system'
+    | 'merging'
+    | 'done'
+    | 'error';
+  progressPct?: number;
+  detail?: string;
+  error?: string;
+}
+
 export interface WaveformPeaks {
   all: number[];
   system: number[];
@@ -13,6 +50,7 @@ export interface RecordingFiles {
   system?: string;
   mic?: string;
   peaks?: string;
+  transcript?: string;
 }
 
 export interface RecordingRecord {
@@ -28,6 +66,7 @@ export interface RecordingRecord {
   files: RecordingFiles;
   peaks: WaveformPeaks;
   micDevice?: string;
+  transcript?: TranscriptData;
 }
 
 export interface DetectedMeeting {
@@ -78,6 +117,19 @@ export interface AppSettings {
   autoRecordCountdown: boolean;
   countdownSeconds: number;
   recordingsDir: string;
+  openAtLogin: boolean;
+  autoTranscribe: boolean;
+  transcriptionProvider: TranscriptionProvider;
+  transcriptionLanguage: TranscriptionLanguage;
+  sarvamApiKey: string;
+}
+
+export interface LocalModelStatus {
+  whisperCliAvailable: boolean;
+  ffmpegAvailable: boolean;
+  modelDownloaded: boolean;
+  modelName: string;
+  modelSizeMB: number;
 }
 
 export interface WatcherStatus {
@@ -102,6 +154,8 @@ export interface AppStateSnapshot {
   watcher: WatcherStatus;
   permissions: PermissionsState;
   settings: AppSettings;
+  localModel: LocalModelStatus;
+  activeTranscriptions: Record<string, TranscriptionProgress>;
 }
 
 export interface OatmealBridge {
@@ -117,6 +171,7 @@ export interface OatmealBridge {
   refreshPermissions: () => Promise<PermissionsState>;
   requestPermission: (kind: 'microphone' | 'systemAudio' | 'automation') => Promise<PermissionsState>;
   simulateMeeting: (source: 'google-meet' | 'slack-huddle') => Promise<void>;
+  transcribeRecording: (id: string) => Promise<TranscriptData | null>;
   // Alert window actions
   cancelCountdown: () => Promise<void>;
   startCountdownNow: () => Promise<void>;
@@ -126,4 +181,5 @@ export interface OatmealBridge {
   onStateChange: (cb: (state: AppStateSnapshot) => void) => () => void;
   onAudioLevels: (cb: (levels: AudioLevels) => void) => () => void;
   onAlertState: (cb: (alert: CountdownAlertState | null) => void) => () => void;
+  onTranscriptionProgress: (cb: (progress: TranscriptionProgress) => void) => () => void;
 }

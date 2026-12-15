@@ -26,12 +26,15 @@ import {
   MeetingSource,
   PermissionsState,
   RecordingRecord,
+  TranscriptData,
+  TranscriptionProgress,
   WatcherStatus,
 } from '../shared/types';
 import { inspectBrowsersForMeet, resetBrowserDenials } from './browserInspector';
 import { MeetingDetector, NativeSnapshot } from './meetingDetector';
 import { NativeRecorder } from './recorder';
 import { LocalStorage } from './storage';
+import { TranscriberService } from './transcriber';
 import { createTrayIcon } from './trayIcon';
 
 const execFileAsync = promisify(execFile);
@@ -53,14 +56,19 @@ const devUrl = process.env.ELECTRON_DEV_URL || 'http://localhost:5179';
 
 function resolveHelperBinary(): string {
   const candidates = [
+    path.resolve(process.resourcesPath || '', 'native/oatmeal-helper'),
+    path.resolve(__dirname, '../../../native/bin/oatmeal-helper'),
     path.resolve(__dirname, '../../native/bin/oatmeal-helper'),
     path.resolve(process.cwd(), 'native/bin/oatmeal-helper'),
-    path.resolve(process.resourcesPath || '', 'native/oatmeal-helper'),
   ];
   for (const p of candidates) {
     if (fs.existsSync(p)) return p;
   }
   return candidates[0];
+}
+
+function isPackagedMacApp(): boolean {
+  return process.platform === 'darwin' && process.execPath.includes('.app/Contents/MacOS/Oatmeal');
 }
 
 function formatTimerShort(sec: number): string {
@@ -75,10 +83,12 @@ class OatmealApp {
   private alertWindow: BrowserWindow | null = null;
   private tray: Tray | null = null;
   private storage!: LocalStorage;
+  private transcriber!: TranscriberService;
   private helperPath!: string;
   private recorder!: NativeRecorder;
   private watcherProc: ChildProcess | null = null;
   private detector = new MeetingDetector();
+  private activeTranscriptions = new Map<string, TranscriptionProgress>();
 
   private activeRecording: ActiveRecordingState | null = null;
   private activeFolderPath: string | null = null;
@@ -103,8 +113,10 @@ class OatmealApp {
   public async init(): Promise<void> {
     nativeTheme.themeSource = 'light';
     this.storage = new LocalStorage(app.getPath('userData'));
+    this.transcriber = new TranscriberService(app.getPath('userData'));
     this.helperPath = resolveHelperBinary();
     this.recorder = new NativeRecorder(this.helperPath);
+    this.applyLoginItemSetting(this.storage.getSettings().openAtLogin);
 
     this.recorder.on('levels', (levels: AudioLevels) => {
       if (this.activeRecording) {
@@ -255,6 +267,18 @@ class OatmealApp {
     Menu.setApplicationMenu(Menu.buildFromTemplate(template));
   }
 
+  private applyLoginItemSetting(openAtLogin: boolean): void {
+    if (!isPackagedMacApp()) return;
+    try {
+      app.setLoginItemSettings({
+        openAtLogin,
+        openAsHidden: true,
+      });
+    } catch {
+      // ignore if login item registration is unavailable in sandboxed env
+    }
+  }
+
   private createMainWindow(): void {
     const win = new BrowserWindow({
       width: 940,
@@ -273,12 +297,18 @@ class OatmealApp {
       },
     });
 
-    win.once('ready-to-show', () => win.show());
+    win.once('ready-to-show', () => {
+      const openedHidden =
+        process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAsHidden;
+      if (!openedHidden) {
+        win.show();
+      }
+    });
     win.on('focus', () => {
       void this.refreshPermissions();
     });
     win.on('close', (e) => {
-      // Keep running in the macOS menu bar unless user explicitly quits
+      // Keep running quietly as a background menu bar daemon unless user explicitly quits
       if (!this.isQuitting && process.platform === 'darwin') {
         e.preventDefault();
         win.hide();
@@ -791,7 +821,58 @@ class OatmealApp {
     this.storage.saveRecording(finalRecord);
     this.updateTrayMenu();
     this.broadcastState();
+
+    // Auto-transcribe in the background when enabled
+    if (this.storage.getSettings().autoTranscribe) {
+      void this.runTranscription(finalRecord.id);
+    }
+
     return finalRecord;
+  }
+
+  private async runTranscription(recordingId: string): Promise<TranscriptData | null> {
+    if (this.activeTranscriptions.has(recordingId)) {
+      return null;
+    }
+    const record = this.storage.findRecordingById(recordingId);
+    if (!record) return null;
+
+    const settings = this.storage.getSettings();
+    const emit = (progress: TranscriptionProgress) => {
+      if (progress.status === 'done') {
+        this.activeTranscriptions.delete(recordingId);
+      } else {
+        this.activeTranscriptions.set(recordingId, progress);
+      }
+      this.mainWindow?.webContents.send('oatmeal:transcription-progress', progress);
+      this.broadcastState();
+    };
+
+    emit({
+      recordingId,
+      status: 'preparing',
+      detail: 'Preparing audio stems…',
+    });
+
+    try {
+      const transcript = await this.transcriber.transcribeRecording(record, settings, emit);
+      this.storage.saveTranscript(recordingId, transcript);
+      emit({
+        recordingId,
+        status: 'done',
+        detail: `${transcript.segments.length} segments transcribed`,
+      });
+      return transcript;
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      emit({
+        recordingId,
+        status: 'error',
+        error: message,
+      });
+      // Keep error visible briefly, clear from map on next manual retry
+      return null;
+    }
   }
 
   // MARK: - Permissions
@@ -904,6 +985,8 @@ class OatmealApp {
       },
       permissions: { ...this.permissions },
       settings,
+      localModel: this.transcriber.getLocalModelStatus(),
+      activeTranscriptions: Object.fromEntries(this.activeTranscriptions.entries()),
     };
   }
 
@@ -963,6 +1046,9 @@ class OatmealApp {
         this.detector.reset();
         this.dismissAlertImmediate();
       }
+      if (typeof patch.openAtLogin === 'boolean') {
+        this.applyLoginItemSetting(patch.openAtLogin);
+      }
       this.updateTrayMenu();
       this.broadcastState();
       return updated;
@@ -972,6 +1058,10 @@ class OatmealApp {
     ipcMain.handle('oatmeal:request-permission', (_e, kind) => this.requestPermission(kind));
     ipcMain.handle('oatmeal:simulate-meeting', (_e, source) => {
       this.triggerSimulatedMeeting(source);
+    });
+    ipcMain.handle('oatmeal:transcribe-recording', (_e, id: string) => {
+      this.activeTranscriptions.delete(id);
+      return this.runTranscription(id);
     });
 
     // Alert window IPC
@@ -1003,12 +1093,21 @@ class OatmealApp {
 
 const oatmealApp = new OatmealApp();
 
-app.whenReady().then(() => oatmealApp.init());
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    oatmealApp.showMainWindow();
+  });
 
-app.on('activate', () => {
-  oatmealApp.showMainWindow();
-});
+  app.whenReady().then(() => oatmealApp.init());
 
-app.on('before-quit', () => {
-  void oatmealApp.shutdown();
-});
+  app.on('activate', () => {
+    oatmealApp.showMainWindow();
+  });
+
+  app.on('before-quit', () => {
+    void oatmealApp.shutdown();
+  });
+}

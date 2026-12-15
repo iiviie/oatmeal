@@ -5,6 +5,7 @@ import {
   AudioLevels,
   CountdownAlertState,
   OatmealBridge,
+  TranscriptionProgress,
 } from '../shared/types';
 
 const api: OatmealBridge = {
@@ -22,6 +23,7 @@ const api: OatmealBridge = {
   refreshPermissions: () => ipcRenderer.invoke('oatmeal:refresh-permissions'),
   requestPermission: (kind) => ipcRenderer.invoke('oatmeal:request-permission', kind),
   simulateMeeting: (source) => ipcRenderer.invoke('oatmeal:simulate-meeting', source),
+  transcribeRecording: (id: string) => ipcRenderer.invoke('oatmeal:transcribe-recording', id),
   cancelCountdown: () => ipcRenderer.invoke('oatmeal:cancel-countdown'),
   startCountdownNow: () => ipcRenderer.invoke('oatmeal:start-countdown-now'),
   stopFromAlert: () => ipcRenderer.invoke('oatmeal:stop-from-alert'),
@@ -42,6 +44,12 @@ const api: OatmealBridge = {
       cb(alert);
     ipcRenderer.on('oatmeal:alert-state', handler);
     return () => ipcRenderer.removeListener('oatmeal:alert-state', handler);
+  },
+  onTranscriptionProgress: (cb: (progress: TranscriptionProgress) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, progress: TranscriptionProgress) =>
+      cb(progress);
+    ipcRenderer.on('oatmeal:transcription-progress', handler);
+    return () => ipcRenderer.removeListener('oatmeal:transcription-progress', handler);
   },
 };
 

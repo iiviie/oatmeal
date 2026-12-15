@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { AppSettings, RecordingRecord, WaveformPeaks } from '../shared/types';
+import { AppSettings, RecordingRecord, TranscriptData, WaveformPeaks } from '../shared/types';
 
 const DEFAULT_PEAKS: WaveformPeaks = {
   all: new Array(120).fill(0.08),
@@ -19,6 +19,11 @@ export function getDefaultSettings(): AppSettings {
     autoRecordCountdown: true,
     countdownSeconds: 5,
     recordingsDir: getDefaultRecordingsDir(),
+    openAtLogin: true,
+    autoTranscribe: true,
+    transcriptionProvider: 'local-whisper',
+    transcriptionLanguage: 'hinglish',
+    sarvamApiKey: '',
   };
 }
 
@@ -108,6 +113,30 @@ export class LocalStorage {
     fs.writeFileSync(metaPath, JSON.stringify(record, null, 2));
   }
 
+  public saveTranscript(id: string, transcript: TranscriptData): RecordingRecord | null {
+    const record = this.findRecordingById(id);
+    if (!record) return null;
+    const transcriptPath = path.join(record.folderPath, 'transcript.json');
+    fs.writeFileSync(transcriptPath, JSON.stringify(transcript, null, 2));
+    record.transcript = transcript;
+    record.files.transcript = transcriptPath;
+    this.saveRecording(record);
+    return record;
+  }
+
+  public loadTranscript(folderPath: string): TranscriptData | undefined {
+    const transcriptPath = path.join(folderPath, 'transcript.json');
+    try {
+      if (fs.existsSync(transcriptPath)) {
+        const parsed = JSON.parse(fs.readFileSync(transcriptPath, 'utf-8')) as TranscriptData;
+        if (Array.isArray(parsed.segments)) return parsed;
+      }
+    } catch {
+      // ignore unreadable transcript
+    }
+    return undefined;
+  }
+
   public listRecordings(): RecordingRecord[] {
     const base = this.settings.recordingsDir;
     if (!fs.existsSync(base)) return [];
@@ -126,6 +155,7 @@ export class LocalStorage {
         const systemPath = path.join(folderPath, 'system.wav');
         const micPath = path.join(folderPath, 'mic.wav');
         const peaksPath = path.join(folderPath, 'peaks.json');
+        const transcriptPath = path.join(folderPath, 'transcript.json');
 
         parsed.folderPath = folderPath;
         parsed.files = {
@@ -133,9 +163,13 @@ export class LocalStorage {
           system: fs.existsSync(systemPath) && fs.statSync(systemPath).size > 44 ? systemPath : undefined,
           mic: fs.existsSync(micPath) && fs.statSync(micPath).size > 44 ? micPath : undefined,
           peaks: fs.existsSync(peaksPath) ? peaksPath : undefined,
+          transcript: fs.existsSync(transcriptPath) ? transcriptPath : undefined,
         };
         if (!parsed.peaks || !Array.isArray(parsed.peaks.all)) {
           parsed.peaks = this.loadPeaks(folderPath);
+        }
+        if (!parsed.transcript) {
+          parsed.transcript = this.loadTranscript(folderPath);
         }
         records.push(parsed);
       } catch {

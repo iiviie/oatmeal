@@ -1,0 +1,1014 @@
+import {
+  app,
+  BrowserWindow,
+  ipcMain,
+  Menu,
+  nativeTheme,
+  protocol,
+  screen,
+  shell,
+  Tray,
+} from 'electron';
+import { ChildProcess, execFile, spawn } from 'child_process';
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import readline from 'readline';
+import { Readable } from 'stream';
+import { promisify } from 'util';
+import {
+  ActiveRecordingState,
+  AppSettings,
+  AppStateSnapshot,
+  AudioLevels,
+  CountdownAlertState,
+  DetectedMeeting,
+  MeetingSource,
+  PermissionsState,
+  RecordingRecord,
+  WatcherStatus,
+} from '../shared/types';
+import { inspectBrowsersForMeet, resetBrowserDenials } from './browserInspector';
+import { MeetingDetector, NativeSnapshot } from './meetingDetector';
+import { NativeRecorder } from './recorder';
+import { LocalStorage } from './storage';
+import { createTrayIcon } from './trayIcon';
+
+const execFileAsync = promisify(execFile);
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'oatmeal-media',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+    },
+  },
+]);
+
+const isDev = Boolean(process.env.ELECTRON_DEV_URL);
+const devUrl = process.env.ELECTRON_DEV_URL || 'http://localhost:5179';
+
+function resolveHelperBinary(): string {
+  const candidates = [
+    path.resolve(__dirname, '../../native/bin/oatmeal-helper'),
+    path.resolve(process.cwd(), 'native/bin/oatmeal-helper'),
+    path.resolve(process.resourcesPath || '', 'native/oatmeal-helper'),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return candidates[0];
+}
+
+function formatTimerShort(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}:${String(rem).padStart(2, '0')}`;
+}
+
+class OatmealApp {
+  private mainWindow: BrowserWindow | null = null;
+  private alertWindow: BrowserWindow | null = null;
+  private tray: Tray | null = null;
+  private storage!: LocalStorage;
+  private helperPath!: string;
+  private recorder!: NativeRecorder;
+  private watcherProc: ChildProcess | null = null;
+  private detector = new MeetingDetector();
+
+  private activeRecording: ActiveRecordingState | null = null;
+  private activeFolderPath: string | null = null;
+  private activeRecordingRecord: RecordingRecord | null = null;
+
+  private permissions: PermissionsState = {
+    microphone: 'notDetermined',
+    systemAudio: 'notDetermined',
+    automation: 'notDetermined',
+    defaultInputDevice: 'Microphone',
+  };
+
+  private countdownState: CountdownAlertState | null = null;
+  private countdownMeeting: DetectedMeeting | null = null;
+  private countdownInterval: NodeJS.Timeout | null = null;
+  private alertDismissTimer: NodeJS.Timeout | null = null;
+  private inspectingBrowsers = false;
+  private lastBrowserInspectTs = 0;
+  private cachedBrowserTabs: Awaited<ReturnType<typeof inspectBrowsersForMeet>>['tabs'] = [];
+  private isQuitting = false;
+
+  public async init(): Promise<void> {
+    nativeTheme.themeSource = 'light';
+    this.storage = new LocalStorage(app.getPath('userData'));
+    this.helperPath = resolveHelperBinary();
+    this.recorder = new NativeRecorder(this.helperPath);
+
+    this.recorder.on('levels', (levels: AudioLevels) => {
+      if (this.activeRecording) {
+        this.activeRecording.elapsedSec = levels.elapsedSec;
+        this.updateTrayTitle();
+      }
+      this.mainWindow?.webContents.send('oatmeal:levels', levels);
+    });
+
+    this.registerMediaProtocol();
+    this.setupApplicationMenu();
+    this.registerIpcHandlers();
+    this.createTray();
+    this.createMainWindow();
+    this.createAlertWindow();
+
+    await this.refreshPermissions();
+    this.startNativeWatcher();
+  }
+
+  private registerMediaProtocol(): void {
+    protocol.handle('oatmeal-media', async (request) => {
+      try {
+        const url = new URL(request.url);
+        const filePath = decodeURIComponent(url.searchParams.get('path') || '');
+        if (!filePath || !fs.existsSync(filePath)) {
+          return new Response('Not found', { status: 404 });
+        }
+
+        // Only serve files inside recordingsDir
+        const recordingsDir = path.resolve(this.storage.getSettings().recordingsDir);
+        const resolved = path.resolve(filePath);
+        if (!resolved.startsWith(recordingsDir + path.sep)) {
+          return new Response('Forbidden', { status: 403 });
+        }
+
+        const stat = fs.statSync(resolved);
+        const fileSize = stat.size;
+        const rangeHeader = request.headers.get('range');
+        const ext = path.extname(resolved).toLowerCase();
+        const contentType = ext === '.m4a' ? 'audio/mp4' : 'audio/wav';
+
+        if (rangeHeader) {
+          const match = /bytes=(\d*)-(\d*)/.exec(rangeHeader);
+          const start = match && match[1] ? parseInt(match[1], 10) : 0;
+          const end = match && match[2] ? Math.min(parseInt(match[2], 10), fileSize - 1) : fileSize - 1;
+          const chunkSize = end - start + 1;
+          const nodeStream = fs.createReadStream(resolved, { start, end });
+          const webStream = Readable.toWeb(nodeStream) as ReadableStream;
+          return new Response(webStream, {
+            status: 206,
+            headers: {
+              'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+              'Accept-Ranges': 'bytes',
+              'Content-Length': String(chunkSize),
+              'Content-Type': contentType,
+            },
+          });
+        }
+
+        const nodeStream = fs.createReadStream(resolved);
+        const webStream = Readable.toWeb(nodeStream) as ReadableStream;
+        return new Response(webStream, {
+          status: 200,
+          headers: {
+            'Accept-Ranges': 'bytes',
+            'Content-Length': String(fileSize),
+            'Content-Type': contentType,
+          },
+        });
+      } catch {
+        return new Response('Internal error', { status: 500 });
+      }
+    });
+  }
+
+  private setupApplicationMenu(): void {
+    const template: Electron.MenuItemConstructorOptions[] = [
+      {
+        label: app.name,
+        submenu: [
+          { role: 'about' },
+          { type: 'separator' },
+          { role: 'hide' },
+          { role: 'hideOthers' },
+          { role: 'unhide' },
+          { type: 'separator' },
+          { role: 'quit' },
+        ],
+      },
+      {
+        label: 'Edit',
+        submenu: [
+          { role: 'undo' },
+          { role: 'redo' },
+          { type: 'separator' },
+          { role: 'cut' },
+          { role: 'copy' },
+          { role: 'paste' },
+          { role: 'selectAll' },
+        ],
+      },
+      {
+        label: 'Meeting',
+        submenu: [
+          {
+            label: 'Start / Stop Recording',
+            accelerator: 'CmdOrCtrl+R',
+            click: () => {
+              if (this.activeRecording) {
+                void this.stopActiveRecording(false);
+              } else {
+                void this.startRecording('manual', 'Untitled recording', undefined, undefined, false);
+              }
+            },
+          },
+          { type: 'separator' },
+          {
+            label: 'Test Google Meet 5s Alert',
+            accelerator: 'CmdOrCtrl+Shift+M',
+            click: () => this.triggerSimulatedMeeting('google-meet'),
+          },
+          {
+            label: 'Test Slack Huddle 5s Alert',
+            accelerator: 'CmdOrCtrl+Shift+H',
+            click: () => this.triggerSimulatedMeeting('slack-huddle'),
+          },
+        ],
+      },
+      {
+        label: 'View',
+        submenu: [
+          // Intentionally remap Reload to Cmd+Shift+R so Cmd+R never wipes an active recording!
+          ...(isDev
+            ? [
+                { role: 'forceReload' as const, accelerator: 'CmdOrCtrl+Shift+R' },
+                { role: 'toggleDevTools' as const, accelerator: 'Alt+CmdOrCtrl+I' },
+              ]
+            : []),
+          { role: 'togglefullscreen' },
+        ],
+      },
+      {
+        label: 'Window',
+        submenu: [{ role: 'minimize' }, { role: 'close' }],
+      },
+    ];
+    Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+  }
+
+  private createMainWindow(): void {
+    const win = new BrowserWindow({
+      width: 940,
+      height: 640,
+      minWidth: 760,
+      minHeight: 520,
+      title: 'Oatmeal',
+      titleBarStyle: 'hiddenInset',
+      trafficLightPosition: { x: 16, y: 18 },
+      backgroundColor: '#FAF9F6',
+      show: false,
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.js'),
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+
+    win.once('ready-to-show', () => win.show());
+    win.on('focus', () => {
+      void this.refreshPermissions();
+    });
+    win.on('close', (e) => {
+      // Keep running in the macOS menu bar unless user explicitly quits
+      if (!this.isQuitting && process.platform === 'darwin') {
+        e.preventDefault();
+        win.hide();
+      }
+    });
+
+    if (isDev) {
+      void win.loadURL(devUrl);
+    } else {
+      void win.loadFile(path.resolve(__dirname, '../../dist/index.html'));
+    }
+
+    this.mainWindow = win;
+  }
+
+  private createAlertWindow(): void {
+    const workArea = screen.getPrimaryDisplay().workArea;
+    const frameW = 368;
+    const frameH = 114;
+    const x = workArea.x + workArea.width - frameW - 4;
+    const y = workArea.y + 4;
+
+    const win = new BrowserWindow({
+      width: frameW,
+      height: frameH,
+      x,
+      y,
+      frame: false,
+      transparent: true,
+      hasShadow: false,
+      resizable: false,
+      movable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      focusable: false,
+      acceptFirstMouse: true,
+      show: false,
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.js'),
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+
+    win.setAlwaysOnTop(true, 'floating');
+    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+
+    if (isDev) {
+      void win.loadURL(`${devUrl}/alert.html`);
+    } else {
+      void win.loadFile(path.resolve(__dirname, '../../dist/alert.html'));
+    }
+
+    this.alertWindow = win;
+  }
+
+  private positionAlertTopRight(): void {
+    if (!this.alertWindow) return;
+    const cursorDisplay = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+    const workArea = (cursorDisplay || screen.getPrimaryDisplay()).workArea;
+    const frameW = 368;
+    const x = workArea.x + workArea.width - frameW - 4;
+    const y = workArea.y + 4;
+    this.alertWindow.setPosition(x, y, false);
+  }
+
+  private createTray(): void {
+    this.tray = new Tray(createTrayIcon(false));
+    this.tray.setToolTip('Oatmeal — Listening for Google Meet & Slack Huddles');
+    this.updateTrayMenu();
+  }
+
+  private updateTrayTitle(): void {
+    if (!this.tray) return;
+    if (this.activeRecording) {
+      this.tray.setTitle(` ${formatTimerShort(this.activeRecording.elapsedSec)}`, {
+        fontType: 'monospacedDigit',
+      });
+    } else {
+      this.tray.setTitle('');
+    }
+  }
+
+  private updateTrayMenu(): void {
+    if (!this.tray) return;
+    this.tray.setImage(createTrayIcon(Boolean(this.activeRecording)));
+    this.updateTrayTitle();
+
+    const items: Electron.MenuItemConstructorOptions[] = [];
+    if (this.activeRecording) {
+      items.push(
+        {
+          label: `Recording: ${this.activeRecording.title}`,
+          enabled: false,
+        },
+        {
+          label: 'Stop Recording',
+          click: () => void this.stopActiveRecording(false),
+        }
+      );
+    } else {
+      const settings = this.storage.getSettings();
+      items.push(
+        {
+          label: settings.watcherEnabled
+            ? 'Listening for Meet & Slack Huddles'
+            : 'Auto-detection paused',
+          enabled: false,
+        },
+        {
+          label: 'Start Manual Recording',
+          click: () => void this.startRecording('manual', 'Untitled recording', undefined, undefined, false),
+        }
+      );
+    }
+
+    items.push(
+      { type: 'separator' },
+      {
+        label: 'Open Oatmeal',
+        click: () => this.showMainWindow(),
+      },
+      {
+        label: 'Quit Oatmeal',
+        click: () => {
+          this.isQuitting = true;
+          app.quit();
+        },
+      }
+    );
+
+    this.tray.setContextMenu(Menu.buildFromTemplate(items));
+  }
+
+  public showMainWindow(): void {
+    if (!this.mainWindow || this.mainWindow.isDestroyed()) {
+      this.createMainWindow();
+    }
+    this.mainWindow?.show();
+    this.mainWindow?.focus();
+  }
+
+  // MARK: - Native Watcher & Meeting Detection
+
+  private startNativeWatcher(): void {
+    if (!fs.existsSync(this.helperPath)) {
+      console.error('Native helper missing at', this.helperPath);
+      return;
+    }
+
+    const child = spawn(this.helperPath, ['watch'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    this.watcherProc = child;
+
+    const rl = readline.createInterface({ input: child.stdout });
+    rl.on('line', (line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      try {
+        const msg = JSON.parse(trimmed);
+        if (msg.type === 'snapshot') {
+          void this.handleNativeSnapshot(msg as NativeSnapshot);
+        }
+      } catch {
+        // ignore malformed line
+      }
+    });
+
+    child.on('close', () => {
+      this.watcherProc = null;
+      if (!this.isQuitting) {
+        setTimeout(() => this.startNativeWatcher(), 3000);
+      }
+    });
+  }
+
+  private async handleNativeSnapshot(snapshot: NativeSnapshot): Promise<void> {
+    if (snapshot.defaultInputDevice) {
+      this.permissions.defaultInputDevice = snapshot.defaultInputDevice;
+    }
+
+    const settings = this.storage.getSettings();
+    if (!settings.watcherEnabled) {
+      return;
+    }
+
+    // Only query browser tabs via AppleScript when a supported browser is running (throttled to ~2.2s)
+    const now = Date.now();
+    const shouldInspectBrowsers =
+      !this.inspectingBrowsers &&
+      now - this.lastBrowserInspectTs >= 2000 &&
+      snapshot.runningMeetingApps.some((b) => !b.toLowerCase().includes('slack'));
+
+    if (shouldInspectBrowsers) {
+      this.inspectingBrowsers = true;
+      this.lastBrowserInspectTs = now;
+      try {
+        const res = await inspectBrowsersForMeet(snapshot.runningMeetingApps);
+        this.cachedBrowserTabs = res.tabs;
+        const prevAuto = this.permissions.automation;
+        if (res.automationChecked) {
+          this.permissions.automation = 'authorized';
+        } else if (res.automationDenied) {
+          this.permissions.automation = 'denied';
+        }
+        if (prevAuto !== this.permissions.automation) {
+          this.broadcastState();
+        }
+      } finally {
+        this.inspectingBrowsers = false;
+      }
+    }
+
+    const events = this.detector.evaluate(snapshot, this.cachedBrowserTabs);
+    for (const ev of events) {
+      if (ev.type === 'meeting-started') {
+        this.onMeetingDetected(ev.meeting);
+      } else if (ev.type === 'meeting-updated') {
+        if (
+          this.activeRecording &&
+          this.activeRecording.meetingKey === ev.meeting.meetingKey &&
+          this.activeRecording.title.startsWith('Google Meet (')
+        ) {
+          this.activeRecording.title = ev.meeting.title;
+          this.broadcastState();
+        }
+      } else if (ev.type === 'meeting-ended') {
+        this.onMeetingEnded(ev.meeting);
+      }
+    }
+  }
+
+  private onMeetingDetected(meeting: DetectedMeeting): void {
+    const settings = this.storage.getSettings();
+    if (!settings.watcherEnabled) return;
+    if (this.detector.isSuppressed(meeting.meetingKey)) return;
+    if (this.activeRecording) return; // already recording
+
+    this.broadcastState();
+
+    if (!settings.autoRecordCountdown) {
+      return;
+    }
+
+    this.startCountdownAlert(meeting, settings.countdownSeconds || 5);
+  }
+
+  private onMeetingEnded(meeting: DetectedMeeting): void {
+    // Cancel pending countdown if meeting already closed before 5s elapsed
+    if (this.countdownState && this.countdownState.meetingKey === meeting.meetingKey) {
+      this.dismissAlertImmediate();
+    }
+
+    // Automatically stop recording when the detected meeting ends!
+    if (this.activeRecording && this.activeRecording.meetingKey === meeting.meetingKey) {
+      void this.stopActiveRecording(false);
+    }
+
+    this.broadcastState();
+  }
+
+  // MARK: - 5-Second Top-Right Countdown Alert
+
+  private startCountdownAlert(meeting: DetectedMeeting, totalSec: number): void {
+    this.clearAlertTimers();
+    this.countdownMeeting = meeting;
+
+    const totalMs = Math.max(3, totalSec) * 1000;
+    const deadline = Date.now() + totalMs;
+
+    this.countdownState = {
+      phase: 'countdown',
+      meetingKey: meeting.meetingKey,
+      source: meeting.source,
+      title: meeting.title,
+      meetingCode: meeting.meetingCode,
+      totalSec,
+      remainingMs: totalMs,
+    };
+
+    this.positionAlertTopRight();
+    this.alertWindow?.webContents.send('oatmeal:alert-state', this.countdownState);
+    this.alertWindow?.showInactive();
+
+    this.countdownInterval = setInterval(() => {
+      if (!this.countdownState || this.countdownState.phase !== 'countdown') {
+        this.clearAlertTimers();
+        return;
+      }
+      const remaining = Math.max(0, deadline - Date.now());
+      this.countdownState = { ...this.countdownState, remainingMs: remaining };
+      this.alertWindow?.webContents.send('oatmeal:alert-state', this.countdownState);
+
+      if (remaining <= 0) {
+        this.clearAlertTimers();
+        void this.commitCountdownToRecording();
+      }
+    }, 100);
+  }
+
+  private async commitCountdownToRecording(): Promise<void> {
+    const meeting = this.countdownMeeting;
+    if (!meeting) {
+      this.dismissAlertImmediate();
+      return;
+    }
+
+    const started = await this.startRecording(
+      meeting.source,
+      meeting.title,
+      meeting.meetingKey,
+      meeting.meetingCode,
+      true,
+      meeting.meetingUrl
+    );
+
+    if (!started) {
+      this.dismissAlertImmediate();
+      return;
+    }
+
+    // Hold a calm 1.6s "Recording started" confirmation beat before gliding to the Menu Bar
+    this.countdownState = {
+      phase: 'started',
+      meetingKey: meeting.meetingKey,
+      source: meeting.source,
+      title: meeting.title,
+      meetingCode: meeting.meetingCode,
+      totalSec: 5,
+      remainingMs: 0,
+    };
+    this.alertWindow?.webContents.send('oatmeal:alert-state', this.countdownState);
+
+    this.alertDismissTimer = setTimeout(() => {
+      this.dismissAlertImmediate();
+    }, 1600);
+  }
+
+  private cancelCountdownAlert(): void {
+    if (this.countdownState) {
+      this.detector.suppress(this.countdownState.meetingKey);
+    }
+    this.dismissAlertImmediate();
+    this.broadcastState();
+  }
+
+  private dismissAlertImmediate(): void {
+    this.clearAlertTimers();
+    this.countdownState = null;
+    this.countdownMeeting = null;
+    this.alertWindow?.webContents.send('oatmeal:alert-state', null);
+    this.alertWindow?.hide();
+  }
+
+  private clearAlertTimers(): void {
+    if (this.countdownInterval) {
+      clearInterval(this.countdownInterval);
+      this.countdownInterval = null;
+    }
+    if (this.alertDismissTimer) {
+      clearTimeout(this.alertDismissTimer);
+      this.alertDismissTimer = null;
+    }
+  }
+
+  private triggerSimulatedMeeting(source: 'google-meet' | 'slack-huddle'): void {
+    if (this.activeRecording) return;
+    const code = source === 'google-meet' ? 'abc-defg-hij' : undefined;
+    const simulated: DetectedMeeting = {
+      meetingKey: `sim:${source}:${Date.now()}`,
+      source,
+      title: source === 'google-meet' ? 'Weekly Design Sync' : 'Huddle · #product',
+      meetingCode: code,
+      meetingUrl: code ? `https://meet.google.com/${code}` : undefined,
+      browser: source === 'google-meet' ? 'Google Chrome' : undefined,
+      detectedAt: Date.now(),
+    };
+    this.startCountdownAlert(simulated, this.storage.getSettings().countdownSeconds || 5);
+  }
+
+  // MARK: - Recording Lifecycle
+
+  private async startRecording(
+    source: MeetingSource,
+    title: string,
+    meetingKey?: string,
+    meetingCode?: string,
+    autoTriggered = false,
+    meetingUrl?: string
+  ): Promise<ActiveRecordingState | null> {
+    if (this.activeRecording || this.recorder.isRunning()) {
+      return this.activeRecording;
+    }
+
+    const id = crypto.randomUUID();
+    const startedAt = Date.now();
+    const cleanTitle = title.trim() || 'Untitled recording';
+    const folderPath = this.storage.createRecordingFolder(id, cleanTitle, startedAt);
+
+    try {
+      const startInfo = await this.recorder.start(folderPath);
+      this.activeFolderPath = folderPath;
+      this.activeRecording = {
+        id,
+        title: cleanTitle,
+        source,
+        meetingKey,
+        meetingCode,
+        startedAt,
+        elapsedSec: 0,
+        micActive: startInfo.micActive,
+        systemActive: startInfo.systemActive,
+        micDevice: startInfo.micDevice,
+        autoTriggered,
+      };
+      this.activeRecordingRecord = {
+        id,
+        title: cleanTitle,
+        source,
+        meetingCode,
+        meetingUrl,
+        startedAt,
+        endedAt: startedAt,
+        durationSec: 0,
+        folderPath,
+        files: {},
+        peaks: { all: [], system: [], mic: [] },
+        micDevice: startInfo.micDevice,
+      };
+
+      // If System Audio capture succeeded, mark systemAudio permission authorized
+      if (startInfo.systemActive) {
+        this.permissions.systemAudio = 'authorized';
+      }
+
+      this.updateTrayMenu();
+      this.broadcastState();
+      return this.activeRecording;
+    } catch (err) {
+      console.error('Failed to start recording:', err);
+      try {
+        fs.rmSync(folderPath, { recursive: true, force: true });
+      } catch {
+        // ignore cleanup error
+      }
+      return null;
+    }
+  }
+
+  private async stopActiveRecording(fromAlertUndo: boolean): Promise<RecordingRecord | null> {
+    if (!this.activeRecording || !this.activeFolderPath || !this.activeRecordingRecord) {
+      return null;
+    }
+
+    const current = this.activeRecording;
+    const folderPath = this.activeFolderPath;
+    const draftRecord = this.activeRecordingRecord;
+
+    if (fromAlertUndo && current.meetingKey) {
+      this.detector.suppress(current.meetingKey);
+      this.dismissAlertImmediate();
+    }
+
+    const stopRes = await this.recorder.stop();
+    const endedAt = Date.now();
+
+    this.activeRecording = null;
+    this.activeFolderPath = null;
+    this.activeRecordingRecord = null;
+
+    // Accidental-start safety: if stopped from alert undo OR auto-triggered recording < 3.5s, discard cleanly
+    const shouldDiscard =
+      (fromAlertUndo && stopRes.durationSec < 6) ||
+      (current.autoTriggered && stopRes.durationSec < 3.5 && !stopRes.hasMixed);
+
+    if (shouldDiscard || (!stopRes.hasMixed && !stopRes.hasMic && !stopRes.hasSystem)) {
+      try {
+        fs.rmSync(folderPath, { recursive: true, force: true });
+      } catch {
+        // ignore
+      }
+      this.updateTrayMenu();
+      this.broadcastState();
+      return null;
+    }
+
+    const mixedPath = path.join(folderPath, 'mixed.wav');
+    const systemPath = path.join(folderPath, 'system.wav');
+    const micPath = path.join(folderPath, 'mic.wav');
+    const peaksPath = path.join(folderPath, 'peaks.json');
+
+    const finalRecord: RecordingRecord = {
+      ...draftRecord,
+      title: current.title,
+      endedAt,
+      durationSec: Math.max(0.5, stopRes.durationSec),
+      files: {
+        mixed: stopRes.hasMixed && fs.existsSync(mixedPath) ? mixedPath : undefined,
+        system: stopRes.hasSystem && fs.existsSync(systemPath) ? systemPath : undefined,
+        mic: stopRes.hasMic && fs.existsSync(micPath) ? micPath : undefined,
+        peaks: fs.existsSync(peaksPath) ? peaksPath : undefined,
+      },
+      peaks: this.storage.loadPeaks(folderPath),
+    };
+
+    this.storage.saveRecording(finalRecord);
+    this.updateTrayMenu();
+    this.broadcastState();
+    return finalRecord;
+  }
+
+  // MARK: - Permissions
+
+  private async refreshPermissions(): Promise<PermissionsState> {
+    if (fs.existsSync(this.helperPath)) {
+      try {
+        const { stdout } = await execFileAsync(this.helperPath, ['permissions'], {
+          timeout: 4000,
+        });
+        const parsed = JSON.parse(stdout.trim());
+        this.permissions.microphone = parsed.microphone || this.permissions.microphone;
+        if (parsed.systemAudio === 'authorized') {
+          this.permissions.systemAudio = 'authorized';
+        }
+        if (parsed.defaultInputDevice) {
+          this.permissions.defaultInputDevice = parsed.defaultInputDevice;
+        }
+      } catch {
+        // keep previous permissions
+      }
+    }
+    this.broadcastState();
+    return { ...this.permissions };
+  }
+
+  private async requestPermission(
+    kind: 'microphone' | 'systemAudio' | 'automation'
+  ): Promise<PermissionsState> {
+    if (kind === 'microphone') {
+      try {
+        const { stdout } = await execFileAsync(
+          this.helperPath,
+          ['permissions', '--request-mic'],
+          { timeout: 35000 }
+        );
+        const parsed = JSON.parse(stdout.trim());
+        this.permissions.microphone = parsed.microphone || this.permissions.microphone;
+        if (this.permissions.microphone === 'denied') {
+          await shell.openExternal(
+            'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone'
+          );
+        }
+      } catch {
+        await shell.openExternal(
+          'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone'
+        );
+      }
+    } else if (kind === 'systemAudio') {
+      try {
+        const { stdout } = await execFileAsync(
+          this.helperPath,
+          ['permissions', '--request-system'],
+          { timeout: 10000 }
+        );
+        const parsed = JSON.parse(stdout.trim());
+        if (parsed.systemAudio === 'authorized') {
+          this.permissions.systemAudio = 'authorized';
+        } else {
+          await shell.openExternal(
+            'x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture'
+          );
+        }
+      } catch {
+        await shell.openExternal(
+          'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'
+        );
+      }
+    } else if (kind === 'automation') {
+      resetBrowserDenials();
+      const res = await inspectBrowsersForMeet(
+        ['com.google.Chrome', 'com.brave.Browser', 'com.apple.Safari'],
+        true
+      );
+      if (res.automationChecked) {
+        this.permissions.automation = 'authorized';
+      } else if (res.automationDenied) {
+        this.permissions.automation = 'denied';
+        await shell.openExternal(
+          'x-apple.systempreferences:com.apple.preference.security?Privacy_Automation'
+        );
+      }
+    }
+
+    this.broadcastState();
+    return { ...this.permissions };
+  }
+
+  // MARK: - State & IPC
+
+  private buildStateSnapshot(): AppStateSnapshot {
+    const settings = this.storage.getSettings();
+    const needsPerm =
+      this.permissions.microphone === 'denied' || this.permissions.systemAudio === 'denied';
+
+    let watcherState: WatcherStatus['state'] = 'listening';
+    if (this.activeRecording) watcherState = 'recording';
+    else if (!settings.watcherEnabled) watcherState = 'paused';
+    else if (needsPerm) watcherState = 'needs-permission';
+
+    return {
+      recordings: this.storage.listRecordings(),
+      activeRecording: this.activeRecording ? { ...this.activeRecording } : null,
+      watcher: {
+        enabled: settings.watcherEnabled,
+        autoRecord: settings.autoRecordCountdown,
+        state: watcherState,
+        activeDetection: this.detector.getActiveMeeting(),
+        defaultInputDevice: this.permissions.defaultInputDevice,
+      },
+      permissions: { ...this.permissions },
+      settings,
+    };
+  }
+
+  private broadcastState(): void {
+    const snap = this.buildStateSnapshot();
+    this.mainWindow?.webContents.send('oatmeal:state', snap);
+  }
+
+  private registerIpcHandlers(): void {
+    ipcMain.handle('oatmeal:get-state', () => this.buildStateSnapshot());
+
+    ipcMain.handle('oatmeal:start-manual', (_e, title?: string) =>
+      this.startRecording('manual', title || 'Untitled recording', undefined, undefined, false)
+    );
+
+    ipcMain.handle('oatmeal:stop-recording', () => this.stopActiveRecording(false));
+
+    ipcMain.handle('oatmeal:update-active-title', (_e, title: string) => {
+      if (this.activeRecording) {
+        this.activeRecording.title = title;
+        this.updateTrayMenu();
+        this.broadcastState();
+      }
+    });
+
+    ipcMain.handle('oatmeal:rename-recording', (_e, id: string, title: string) => {
+      const updated = this.storage.renameRecording(id, title);
+      this.broadcastState();
+      return updated;
+    });
+
+    ipcMain.handle('oatmeal:delete-recording', async (_e, id: string) => {
+      const target = this.storage.findRecordingById(id);
+      if (!target) return false;
+      try {
+        await shell.trashItem(target.folderPath);
+      } catch {
+        fs.rmSync(target.folderPath, { recursive: true, force: true });
+      }
+      this.broadcastState();
+      return true;
+    });
+
+    ipcMain.handle('oatmeal:reveal-in-finder', (_e, targetPath: string) => {
+      shell.showItemInFolder(targetPath);
+    });
+
+    ipcMain.handle('oatmeal:open-recordings-folder', () => {
+      const dir = this.storage.getSettings().recordingsDir;
+      fs.mkdirSync(dir, { recursive: true });
+      void shell.openPath(dir);
+    });
+
+    ipcMain.handle('oatmeal:update-settings', (_e, patch: Partial<AppSettings>) => {
+      const updated = this.storage.updateSettings(patch);
+      if (patch.watcherEnabled === false) {
+        this.detector.reset();
+        this.dismissAlertImmediate();
+      }
+      this.updateTrayMenu();
+      this.broadcastState();
+      return updated;
+    });
+
+    ipcMain.handle('oatmeal:refresh-permissions', () => this.refreshPermissions());
+    ipcMain.handle('oatmeal:request-permission', (_e, kind) => this.requestPermission(kind));
+    ipcMain.handle('oatmeal:simulate-meeting', (_e, source) => {
+      this.triggerSimulatedMeeting(source);
+    });
+
+    // Alert window IPC
+    ipcMain.handle('oatmeal:get-alert-state', () => this.countdownState);
+    ipcMain.handle('oatmeal:cancel-countdown', () => this.cancelCountdownAlert());
+    ipcMain.handle('oatmeal:start-countdown-now', () => {
+      if (this.countdownState?.phase === 'countdown') {
+        this.clearAlertTimers();
+        void this.commitCountdownToRecording();
+      }
+    });
+    ipcMain.handle('oatmeal:stop-from-alert', () => {
+      void this.stopActiveRecording(true);
+    });
+  }
+
+  public async shutdown(): Promise<void> {
+    this.isQuitting = true;
+    this.clearAlertTimers();
+    if (this.activeRecording) {
+      await this.stopActiveRecording(false);
+    }
+    if (this.watcherProc) {
+      this.watcherProc.kill('SIGTERM');
+      this.watcherProc = null;
+    }
+  }
+}
+
+const oatmealApp = new OatmealApp();
+
+app.whenReady().then(() => oatmealApp.init());
+
+app.on('activate', () => {
+  oatmealApp.showMainWindow();
+});
+
+app.on('before-quit', () => {
+  void oatmealApp.shutdown();
+});

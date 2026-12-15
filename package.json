@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "Local-first macOS meeting recorder with automatic Google Meet & Slack Huddle detection",
-  "main": "dist-electron/main.js",
+  "main": "dist-electron/electron/main.js",
   "scripts": {
     "build:native": "bash scripts/build-native.sh",
     "build:electron": "tsc -p tsconfig.main.json",

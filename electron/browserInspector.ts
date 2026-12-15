@@ -16,6 +16,7 @@ export interface BrowserInspectResult {
   tabs: BrowserMeetTab[];
   automationDenied: boolean;
   automationChecked: boolean;
+  errors: string[];
 }
 
 interface SupportedBrowser {
@@ -32,8 +33,9 @@ const SUPPORTED_BROWSERS: SupportedBrowser[] = [
   { name: 'Safari', bundleId: 'com.apple.Safari', kind: 'safari' },
 ];
 
-// Matches Google Meet active call URLs like https://meet.google.com/abc-defg-hij
-const MEET_URL_REGEX = /^https?:\/\/meet\.google\.com\/([a-z]{3}-[a-z]{4}-[a-z]{3})(?:[/?#]|$)/i;
+// Matches active Google Meet room URLs (3-4-3 code, optional /_meet/ prefix, query/hash allowed)
+const MEET_URL_REGEX =
+  /^https?:\/\/meet\.google\.com\/(?:_meet\/)?([a-z]{3}-[a-z]{4}-[a-z]{3})(?:[/?#]|$)/i;
 
 export function extractMeetCodeFromUrl(url: string): string | null {
   const match = url.trim().match(MEET_URL_REGEX);
@@ -63,22 +65,34 @@ export function formatMeetTitle(rawTitle: string, meetingCode?: string): string 
   return cleaned;
 }
 
-function buildChromiumScript(appName: string): string {
+/**
+ * Fast batch Chromium AppleScript:
+ * - Targets by bundle ID (`application id "..."`) so it still works when Chrome runs from a code_sign_clone update.
+ * - Fetches URLs & titles in batch per window (10-50x faster when 50+ tabs are open).
+ * - Wraps each window in `try ... end try` so PiP / overlay / non-tabbed windows never abort inspection.
+ */
+function buildChromiumScript(bundleId: string): string {
   return `
 set outLines to {}
-tell application "${appName}"
+tell application id "${bundleId}"
   repeat with w in windows
-    set activeIdx to active tab index of w
-    set tIdx to 0
-    repeat with t in tabs of w
-      set tIdx to tIdx + 1
-      set u to URL of t
-      if u contains "meet.google.com/" then
-        set ttl to title of t
-        set isAct to (tIdx is activeIdx)
-        set end of outLines to u & "|||" & ttl & "|||" & (isAct as text)
-      end if
-    end repeat
+    try
+      set activeIdx to active tab index of w
+      set uList to URL of every tab of w
+      set tList to title of every tab of w
+      set tabCount to count of uList
+      repeat with i from 1 to tabCount
+        set u to item i of uList
+        if u contains "meet.google.com/" then
+          set ttl to ""
+          try
+            set ttl to item i of tList
+          end try
+          set isAct to (i is activeIdx)
+          set end of outLines to u & "|||" & ttl & "|||" & (isAct as text)
+        end if
+      end repeat
+    end try
   end repeat
 end tell
 set AppleScript's text item delimiters to linefeed
@@ -89,17 +103,28 @@ return outLines as text
 function buildSafariScript(): string {
   return `
 set outLines to {}
-tell application "Safari"
+tell application id "com.apple.Safari"
   repeat with w in windows
-    set curTab to current tab of w
-    repeat with t in tabs of w
-      set u to URL of t
-      if u contains "meet.google.com/" then
-        set ttl to name of t
-        set isAct to (t is curTab)
-        set end of outLines to u & "|||" & ttl & "|||" & (isAct as text)
-      end if
-    end repeat
+    try
+      set curUrl to ""
+      try
+        set curUrl to URL of current tab of w
+      end try
+      set uList to URL of every tab of w
+      set tList to name of every tab of w
+      set tabCount to count of uList
+      repeat with i from 1 to tabCount
+        set u to item i of uList
+        if u contains "meet.google.com/" then
+          set ttl to ""
+          try
+            set ttl to item i of tList
+          end try
+          set isAct to (u is curUrl)
+          set end of outLines to u & "|||" & ttl & "|||" & (isAct as text)
+        end if
+      end repeat
+    end try
   end repeat
 end tell
 set AppleScript's text item delimiters to linefeed
@@ -107,7 +132,7 @@ return outLines as text
 `.trim();
 }
 
-// Track per-browser denial so we don't repeatedly hammer osascript every 2s if user denied it
+// Track per-browser Automation denial (-1743) so we don't spam macOS prompts
 const deniedBrowsers = new Set<string>();
 
 export function resetBrowserDenials(): void {
@@ -118,14 +143,16 @@ export async function inspectBrowsersForMeet(
   runningBundleIds: string[],
   forceRetryDenied = false
 ): Promise<BrowserInspectResult> {
-  const runningSet = new Set(runningBundleIds.map((b) => b.toLowerCase()));
+  const runningLower = runningBundleIds.map((b) => b.toLowerCase());
   const tabs: BrowserMeetTab[] = [];
+  const errors: string[] = [];
   let automationDenied = false;
   let automationChecked = false;
 
-  const activeBrowsers = SUPPORTED_BROWSERS.filter((b) =>
-    runningSet.has(b.bundleId.toLowerCase())
-  );
+  const activeBrowsers = SUPPORTED_BROWSERS.filter((b) => {
+    const target = b.bundleId.toLowerCase();
+    return runningLower.some((r) => r === target || r.startsWith(target + '.'));
+  });
 
   await Promise.all(
     activeBrowsers.map(async (browser) => {
@@ -135,11 +162,13 @@ export async function inspectBrowsersForMeet(
       }
 
       const script =
-        browser.kind === 'safari' ? buildSafariScript() : buildChromiumScript(browser.name);
+        browser.kind === 'safari'
+          ? buildSafariScript()
+          : buildChromiumScript(browser.bundleId);
 
       try {
         const { stdout } = await execFileAsync('osascript', ['-e', script], {
-          timeout: 1800,
+          timeout: 4000,
         });
         automationChecked = true;
         deniedBrowsers.delete(browser.bundleId);
@@ -164,6 +193,7 @@ export async function inspectBrowsersForMeet(
         }
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
+        errors.push(`${browser.name}: ${msg.slice(0, 160)}`);
         if (msg.includes('-1743') || /not authorized/i.test(msg)) {
           deniedBrowsers.add(browser.bundleId);
           automationDenied = true;
@@ -172,5 +202,5 @@ export async function inspectBrowsersForMeet(
     })
   );
 
-  return { tabs, automationDenied, automationChecked };
+  return { tabs, automationDenied, automationChecked, errors };
 }

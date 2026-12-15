@@ -109,6 +109,23 @@ class OatmealApp {
   private lastBrowserInspectTs = 0;
   private cachedBrowserTabs: Awaited<ReturnType<typeof inspectBrowsersForMeet>>['tabs'] = [];
   private isQuitting = false;
+  private logFilePath = '';
+
+  private logDetector(msg: string): void {
+    try {
+      if (!this.logFilePath) {
+        const dir = path.join(app.getPath('logs'));
+        fs.mkdirSync(dir, { recursive: true });
+        this.logFilePath = path.join(dir, 'detector.log');
+      }
+      if (fs.existsSync(this.logFilePath) && fs.statSync(this.logFilePath).size > 256_000) {
+        fs.truncateSync(this.logFilePath, 0);
+      }
+      fs.appendFileSync(this.logFilePath, `[${new Date().toISOString()}] ${msg}\n`);
+    } catch {
+      // never crash on logging
+    }
+  }
 
   public async init(): Promise<void> {
     nativeTheme.themeSource = 'light';
@@ -501,11 +518,24 @@ class OatmealApp {
       return;
     }
 
-    // Only query browser tabs via AppleScript when a supported browser is running (throttled to ~2.2s)
+    // Inspect browser tabs via AppleScript (faster cadence when audio/mic is active!)
     const now = Date.now();
+    const hasActiveBrowserAudio =
+      snapshot.anyInputRunning ||
+      snapshot.audioProcesses.some((p) => {
+        const b = (p.bundleId + ' ' + p.appName).toLowerCase();
+        return (
+          b.includes('chrome') ||
+          b.includes('brave') ||
+          b.includes('safari') ||
+          b.includes('arc') ||
+          b.includes('edge')
+        );
+      });
+    const inspectIntervalMs = hasActiveBrowserAudio ? 800 : 2200;
     const shouldInspectBrowsers =
       !this.inspectingBrowsers &&
-      now - this.lastBrowserInspectTs >= 2000 &&
+      now - this.lastBrowserInspectTs >= inspectIntervalMs &&
       snapshot.runningMeetingApps.some((b) => !b.toLowerCase().includes('slack'));
 
     if (shouldInspectBrowsers) {
@@ -513,6 +543,14 @@ class OatmealApp {
       this.lastBrowserInspectTs = now;
       try {
         const res = await inspectBrowsersForMeet(snapshot.runningMeetingApps);
+        if (res.errors.length > 0) {
+          this.logDetector(`browserInspector errors: ${res.errors.join(' | ')}`);
+        }
+        if (res.tabs.length > 0 && this.cachedBrowserTabs.length === 0) {
+          this.logDetector(
+            `Found Meet tabs: ${res.tabs.map((t) => `${t.browser}:${t.meetingCode}`).join(', ')}`
+          );
+        }
         this.cachedBrowserTabs = res.tabs;
         const prevAuto = this.permissions.automation;
         if (res.automationChecked) {
@@ -530,6 +568,9 @@ class OatmealApp {
 
     const events = this.detector.evaluate(snapshot, this.cachedBrowserTabs);
     for (const ev of events) {
+      this.logDetector(
+        `Event ${ev.type}: ${ev.meeting.source} (${ev.meeting.meetingKey}) "${ev.meeting.title}"`
+      );
       if (ev.type === 'meeting-started') {
         this.onMeetingDetected(ev.meeting);
       } else if (ev.type === 'meeting-updated') {

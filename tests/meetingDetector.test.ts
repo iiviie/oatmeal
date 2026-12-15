@@ -21,6 +21,9 @@ function baseSnapshot(ts: number, overrides?: Partial<NativeSnapshot>): NativeSn
 describe('browserInspector parsers', () => {
   it('extracts valid 3-4-3 Google Meet codes and ignores landing pages', () => {
     expect(extractMeetCodeFromUrl('https://meet.google.com/abc-defg-hij')).toBe('abc-defg-hij');
+    expect(extractMeetCodeFromUrl('https://meet.google.com/_meet/abc-defg-hij?authuser=1')).toBe(
+      'abc-defg-hij'
+    );
     expect(extractMeetCodeFromUrl('https://meet.google.com/abc-defg-hij?authuser=1')).toBe(
       'abc-defg-hij'
     );
@@ -230,5 +233,49 @@ describe('MeetingDetector', () => {
     expect(ended).toHaveLength(1);
     expect(ended[0].type).toBe('meeting-ended');
     expect(detector.isSuppressed(huddle[0].meeting.meetingKey)).toBe(false);
+  });
+
+  it('uses anyInputRunning fallback for Meet when browser audio helper is unattributed, but ignores unrelated app mics', () => {
+    const detector = new MeetingDetector();
+    const tabs = [
+      {
+        browser: 'Google Chrome',
+        bundleId: 'com.google.Chrome',
+        url: 'https://meet.google.com/def-ghij-klm',
+        meetingCode: 'def-ghij-klm',
+        title: 'Product Sync',
+        isActiveTab: true,
+      },
+    ];
+
+    // Another unrelated app (e.g. Claude) using mic -> should NOT false-trigger idle Meet tab
+    const unrelated = detector.evaluate(
+      baseSnapshot(1000, {
+        anyInputRunning: true,
+        audioProcesses: [
+          {
+            pid: 900,
+            bundleId: 'com.anthropic.claudefordesktop.helper',
+            appName: 'Claude',
+            isRunningInput: true,
+            isRunningOutput: false,
+          },
+        ],
+      }),
+      tabs
+    );
+    expect(unrelated).toEqual([]);
+
+    // Unattributed system mic active with Meet tab open -> triggers Meet
+    const matched = detector.evaluate(
+      baseSnapshot(2000, {
+        anyInputRunning: true,
+        audioProcesses: [],
+      }),
+      tabs
+    );
+    expect(matched).toHaveLength(1);
+    expect(matched[0].type).toBe('meeting-started');
+    expect(matched[0].meeting.meetingCode).toBe('def-ghij-klm');
   });
 });

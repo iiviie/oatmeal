@@ -222,17 +222,30 @@ export class MeetingDetector {
     browserTabs: BrowserMeetTab[],
     now: number
   ): { meeting: DetectedMeeting; inputActive: boolean } | null {
-    // 1. Check Google Meet via inspected browser tabs + CoreAudio process activity
-    for (const tab of browserTabs) {
+    const slackProcs = snapshot.audioProcesses.filter(isSlackProcess);
+    const slackInput = slackProcs.some((p) => p.isRunningInput);
+    const slackOutput = slackProcs.some((p) => p.isRunningOutput);
+    const nonBrowserMicActive = snapshot.audioProcesses.some(
+      (p) => p.isRunningInput && !isBrowserProcess(p)
+    );
+    const systemMicForMeet = snapshot.anyInputRunning && !nonBrowserMicActive;
+
+    // 1. Check Google Meet via inspected browser tabs + CoreAudio activity
+    // Sort active tabs first so if multiple Meet tabs exist, the active one wins
+    const orderedTabs = [...browserTabs].sort(
+      (a, b) => Number(b.isActiveTab) - Number(a.isActiveTab)
+    );
+
+    for (const tab of orderedTabs) {
       const browserAudio = snapshot.audioProcesses.filter((p) =>
         matchesBrowserFamily(p.bundleId, p.appName, tab.bundleId)
       );
-      const inputActive = browserAudio.some((p) => p.isRunningInput);
-      const outputActive = browserAudio.some((p) => p.isRunningOutput);
+      const browserInput = browserAudio.some((p) => p.isRunningInput);
+      const browserOutput = browserAudio.some((p) => p.isRunningOutput);
 
-      if (inputActive || outputActive) {
+      if (browserInput || browserOutput || systemMicForMeet) {
         return {
-          inputActive,
+          inputActive: browserInput || systemMicForMeet,
           meeting: {
             meetingKey: `meet:${tab.meetingCode}`,
             source: 'google-meet',
@@ -255,11 +268,11 @@ export class MeetingDetector {
           (win.bundleId && matchesBrowserFamily(p.bundleId, p.appName, win.bundleId)) ||
           isBrowserProcess(p)
       );
-      const inputActive = browserAudio.some((p) => p.isRunningInput);
-      const outputActive = browserAudio.some((p) => p.isRunningOutput);
-      if (inputActive || outputActive) {
+      const browserInput = browserAudio.some((p) => p.isRunningInput);
+      const browserOutput = browserAudio.some((p) => p.isRunningOutput);
+      if (browserInput || browserOutput || systemMicForMeet) {
         return {
-          inputActive,
+          inputActive: browserInput || systemMicForMeet,
           meeting: {
             meetingKey: `meet:${code}`,
             source: 'google-meet',
@@ -273,10 +286,6 @@ export class MeetingDetector {
     }
 
     // 3. Check Slack Huddle via CoreAudio Slack processes
-    const slackProcs = snapshot.audioProcesses.filter(isSlackProcess);
-    const slackInput = slackProcs.some((p) => p.isRunningInput);
-    const slackOutput = slackProcs.some((p) => p.isRunningOutput);
-
     if (slackInput) {
       this.slackOutputOnlySinceTs = null;
       const key =

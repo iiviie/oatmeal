@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { AudioLines, FolderOpen, Sparkles, Trash2 } from 'lucide-react';
+import { AudioLines, FolderOpen, Trash2 } from 'lucide-react';
 import { AppSettings, AppStateSnapshot, RecordingRecord } from '@shared/types';
 import { AudioPlayerCard } from './components/AudioPlayerCard';
 import { LiveRecordingView } from './components/LiveRecordingView';
 import { SettingsPopover } from './components/SettingsPopover';
 import { Sidebar } from './components/Sidebar';
 import { SourceIcon } from './components/SourceIcon';
+import { TranscriptPanel } from './components/TranscriptPanel';
 import { formatDateRange, formatDurationLong, getSourceLabel } from './utils/format';
 
 export const App: React.FC = () => {
@@ -14,6 +15,12 @@ export const App: React.FC = () => {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
+  const [playbackTimeSec, setPlaybackTimeSec] = useState(0);
+  const [seekCommand, setSeekCommand] = useState<{
+    sec: number;
+    nonce: number;
+    autoplay?: boolean;
+  } | null>(null);
 
   useEffect(() => {
     let mounted = true;
@@ -60,6 +67,8 @@ export const App: React.FC = () => {
   useEffect(() => {
     setTitleDraft(selectedRecording?.title ?? '');
     setConfirmDeleteOpen(false);
+    setPlaybackTimeSec(0);
+    setSeekCommand(null);
   }, [selectedRecording?.id, selectedRecording?.title]);
 
   const handleToggleRecord = useCallback(async () => {
@@ -283,16 +292,22 @@ export const App: React.FC = () => {
                 />
               </header>
 
-              <AudioPlayerCard recording={selectedRecording} />
+              <AudioPlayerCard
+                recording={selectedRecording}
+                seekCommand={seekCommand}
+                onTimeChange={setPlaybackTimeSec}
+              />
 
-              <section className="future-card" aria-label="Upcoming features">
-                <Sparkles size={15} strokeWidth={1.7} className="future-icon" />
-                <div className="future-title">Transcript &amp; Notes — coming next</div>
-                <p className="future-sub">
-                  Your full System and Mic audio stems are saved locally on this Mac and ready for
-                  full-session transcription in the next phase.
-                </p>
-              </section>
+              <TranscriptPanel
+                recording={selectedRecording}
+                progress={state.activeTranscriptions[selectedRecording.id]}
+                currentTimeSec={playbackTimeSec}
+                onTranscribe={() => void window.oatmeal.transcribeRecording(selectedRecording.id)}
+                onSeekTo={(sec) =>
+                  setSeekCommand({ sec, nonce: Date.now(), autoplay: true })
+                }
+                onOpenSettings={() => setSettingsOpen(true)}
+              />
             </div>
           </div>
         ) : (
@@ -337,6 +352,7 @@ export const App: React.FC = () => {
         onClose={() => setSettingsOpen(false)}
         settings={state.settings}
         permissions={state.permissions}
+        localModel={state.localModel}
         onUpdateSettings={handleUpdateSettings}
         onRequestPermission={(kind) => void window.oatmeal.requestPermission(kind)}
         onOpenFolder={() => void window.oatmeal.openRecordingsFolder()}

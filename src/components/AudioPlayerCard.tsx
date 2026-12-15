@@ -7,9 +7,15 @@ const SPEEDS = [1, 1.25, 1.5, 2] as const;
 
 interface AudioPlayerCardProps {
   recording: RecordingRecord;
+  seekCommand?: { sec: number; nonce: number; autoplay?: boolean } | null;
+  onTimeChange?: (sec: number) => void;
 }
 
-export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({ recording }) => {
+export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
+  recording,
+  seekCommand,
+  onTimeChange,
+}) => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const waveRef = useRef<HTMLDivElement | null>(null);
 
@@ -66,6 +72,20 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({ recording }) =
       audioRef.current.playbackRate = SPEEDS[speedIdx];
     }
   }, [speedIdx, mediaUrl]);
+
+  // Sync external seek requests (e.g. clicking a transcript timestamp)
+  useEffect(() => {
+    if (!seekCommand) return;
+    const audio = audioRef.current;
+    if (!audio) return;
+    const clamped = Math.max(0, Math.min(duration || seekCommand.sec, seekCommand.sec));
+    audio.currentTime = clamped;
+    setCurrentTime(clamped);
+    onTimeChange?.(clamped);
+    if (seekCommand.autoplay) {
+      void audio.play();
+    }
+  }, [seekCommand, duration, onTimeChange]);
 
   const togglePlay = useCallback(() => {
     const audio = audioRef.current;
@@ -215,7 +235,11 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({ recording }) =
           if (Number.isFinite(d) && d > 0) setDuration(d);
         }}
         onTimeUpdate={(e) => {
-          if (!isDragging) setCurrentTime(e.currentTarget.currentTime);
+          if (!isDragging) {
+            const t = e.currentTarget.currentTime;
+            setCurrentTime(t);
+            onTimeChange?.(t);
+          }
         }}
         onPlay={() => setIsPlaying(true)}
         onPause={() => setIsPlaying(false)}

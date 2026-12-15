@@ -1,47 +1,57 @@
 # Oatmeal
 
-A calm, local-first macOS Electron meeting recorder inspired by Granola — built to capture the **entire audio** of every meeting automatically in pure dual-stem form (remote call audio + your microphone) with zero browser extension required.
+A calm, local-first macOS meeting recorder & transcriber inspired by Granola — built to capture the **entire audio** of every meeting automatically in pure dual-stem form (remote call audio + your microphone), attribute speakers (**You** vs **Them**), and transcribe natural **Hindi + English (Hinglish)** conversations.
 
-## What Phase 1 Does
+## Features
 
+- **Native macOS App (Launchable from Raycast & Spotlight):**
+  - Packages directly into `/Applications/Oatmeal.app` with a custom macOS icon and privacy declarations (`npm run install:app`).
+  - Runs as a quiet **background menu bar daemon** (like Granola): closing the dashboard window (`⌘W` or red close button) hides the window while Oatmeal stays alive in the menu bar watching for meetings. Optional **Launch at login** starts it automatically when your Mac boots.
 - **Automatic Google Meet & Slack Huddle Detection (No Chrome Extension):**
   - Uses a native Swift macOS helper (`native/oatmeal-helper.swift`) subscribing to CoreAudio process audio events (`kAudioHardwarePropertyProcessObjectList`, `IsRunningInput`, `IsRunningOutput`), macOS window titles, and browser tab inspection across **Google Chrome, Brave Browser, Safari, Arc, and Microsoft Edge**.
-  - Detects when a Google Meet call or Slack Huddle starts and automatically detects when it ends.
-- **5-Second Cancellable Top-Right Alert:**
-  - Displays a floating, non-focus-stealing translucent alert in the top-right corner with a circular 5-second countdown.
-  - Click **Cancel** to skip recording (suppressed for the rest of that call), **Start now** to begin immediately, or let it auto-start and hand off quietly to the macOS menu bar tray.
+  - Shows a non-focus-stealing **5-second cancellable top-right alert** before starting and stops automatically when the meeting ends.
 - **Full Dual-Stem Audio Recording (No Virtual Audio Driver Needed):**
-  - Captures **System Audio** (`system.wav`, 48kHz stereo PCM) via macOS 14.2+ **CoreAudio Process Tap** (`AudioHardwareCreateProcessTap`) — no BlackHole required.
-  - Simultaneously captures **Microphone** (`mic.wav`, 48kHz PCM) via `AVAudioEngine`.
-  - Produces a balanced soft-clipped full meeting mix (`mixed.wav`) and precomputed multi-stem waveform peaks (`peaks.json`) saved locally in `~/Oatmeal/`.
-- **Minimal Dashboard & Waveform Audio Player:**
-  - Clean warm paper/linen macOS interface with Today / Yesterday / Earlier grouping, inline title editing, scrubbed waveform playback, speed control (`1×`–`2×`), `-15s`/`+15s` seek, and an **All / System / Mic** track switcher so you can listen back to the full meeting or isolate either side.
+  - Captures **System Audio** (`system.wav`, 48 kHz stereo PCM) via macOS 14.2+ **CoreAudio Process Tap** (`AudioHardwareCreateProcessTap`).
+  - Simultaneously captures **Microphone** (`mic.wav`, 48 kHz PCM) via `AVAudioEngine`.
+  - Produces a balanced full-meeting mix (`mixed.wav`) and multi-stem waveform peaks (`peaks.json`) in `~/Oatmeal/`.
+- **Speaker Recognition (`You` vs `Them`) & Hinglish Transcription:**
+  - Transcribes `mic.wav` as **You** and `system.wav` as **Them**, filters out speaker-to-mic bleed duplicates when not using headphones, and merges into a clickable, audio-synced transcript.
+  - **Local Whisper (`large-v3-turbo`, Metal GPU):** 100% free, offline, and private via `whisper.cpp` (downloads the ~574 MB model once automatically on first transcription). Handles Hindi + English (`Hinglish`), English, or Hindi.
+  - **Sarvam AI (`saaras:v4`, `codemix` mode):** Optional cloud provider in Settings purpose-built for Indian Hinglish code-switching.
 
 ## Requirements
 
-- **macOS 14.2+** (Apple Silicon or Intel; built and tested on macOS 15 Sequoia)
-- **Swift toolchain** (`xcode-select --install` if `swiftc` is not installed)
-- **Node.js 20+**
+- **macOS 14.2+** (Apple Silicon recommended; tested on Apple M1 Pro / macOS 15 Sequoia)
+- **Homebrew tools:** `brew install whisper-cpp ffmpeg`
+- **Swift toolchain** (`xcode-select --install`) and **Node.js 20+**
 
-## Getting Started
+## Build & Install to `/Applications/Oatmeal.app`
 
 ```bash
 npm install
-bash scripts/ensure-electron.sh   # ensures Electron binary is extracted cleanly on Node 24/26+
-npm run dev
+bash scripts/ensure-electron.sh
+npm run install:app
 ```
 
-Or build and run the production bundle:
+Then open **Raycast** or **Spotlight** and type **Oatmeal** to launch it.
+
+For local development with hot reload:
 
 ```bash
-npm run start
+npm run dev
 ```
 
 ### Testing the 5-Second Auto-Record Alert
 
-You can test the top-right countdown flow immediately without joining a call:
-- Click the bottom-left watcher status bar → **Test Meet alert** or **Test Huddle alert**
-- Or use **Meeting → Test Google Meet 5s Alert (`⌘⇧M`)** / **Test Slack Huddle 5s Alert (`⌘⇧H`)** in the menu bar.
+You can preview the top-right countdown flow anytime without joining a call:
+- Click the bottom-left status bar → **Test Meet alert** or **Test Huddle alert**
+- Or use **Meeting → Test Google Meet 5s Alert (`⌘⇧M`)** / **Test Slack Huddle 5s Alert (`⌘⇧H`)**.
+
+## Background Daemon Behavior
+
+- **Closing the window (`⌘W` / red `×`):** Hides the dashboard window and keeps Oatmeal running quietly in the macOS menu bar listening for Google Meet and Slack Huddles. Relaunching via Raycast/Spotlight or clicking the menu bar icon brings the dashboard straight back.
+- **Quitting (`⌘Q` / Tray → Quit Oatmeal):** Completely stops the background watcher and exits Oatmeal.
+- **Launch at login:** Toggleable in the bottom-left Settings popover so Oatmeal starts quietly in the menu bar whenever you log into your Mac.
 
 ## Keyboard Shortcuts
 
@@ -53,24 +63,6 @@ You can test the top-right countdown flow immediately without joining a call:
 | `1` / `2` / `3` | Switch audio track (`All` / `System` / `Mic`) |
 | `↑` / `↓` | Select previous / next meeting |
 | `⌘R` | Start / Stop manual recording |
-| `⌘,` | Open Detection & Permissions popover |
+| `⌘,` | Open Detection, Transcription & Permissions popover |
 | `⌘⇧F` | Reveal audio stems in Finder |
 | `⌘⌫` | Delete selected recording (moves to Trash) |
-
-## Project Structure
-
-```text
-native/oatmeal-helper.swift    # Native macOS CoreAudio Process Tap recorder & audio/window watcher
-electron/
-  main.ts                      # App lifecycle, tray, top-right alert window, media Range protocol
-  meetingDetector.ts           # Deterministic Google Meet & Slack Huddle start/end state machine
-  browserInspector.ts          # Extension-free browser Meet tab URL/title reader (with window fallback)
-  recorder.ts                  # Subprocess controller & live RMS level stream
-  storage.ts                   # Local ~/Oatmeal/ recording manifest & file storage
-src/                           # Minimal React dashboard & top-right countdown alert UI
-tests/                         # Vitest suite for detector state machine & local storage
-```
-
-## Next Phase (Planned)
-
-- Local & cloud full-session transcription using the saved `system.wav` ("Call") and `mic.wav` ("You") stems for speaker-separated transcripts and meeting notes.

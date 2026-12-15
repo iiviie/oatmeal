@@ -1,12 +1,13 @@
 import React from 'react';
 import { Check } from 'lucide-react';
-import { AppSettings, PermissionsState } from '@shared/types';
+import { AppSettings, LocalModelStatus, PermissionsState } from '@shared/types';
 
 interface SettingsPopoverProps {
   open: boolean;
   onClose: () => void;
   settings: AppSettings;
   permissions: PermissionsState;
+  localModel: LocalModelStatus;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onRequestPermission: (kind: 'microphone' | 'systemAudio' | 'automation') => void;
   onOpenFolder: () => void;
@@ -18,6 +19,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
   onClose,
   settings,
   permissions,
+  localModel,
   onUpdateSettings,
   onRequestPermission,
   onOpenFolder,
@@ -30,12 +32,14 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
   return (
     <>
       <div className="popover-backdrop" onClick={onClose} />
-      <div className="settings-popover" role="dialog" aria-label="Detection and Permissions">
+      <div className="settings-popover" role="dialog" aria-label="Detection and Settings">
         <div className="popover-section">
+          <div className="popover-eyebrow">Detection &amp; Background</div>
+
           <div className="setting-row">
             <div className="setting-text">
-              <span className="setting-title">Listen for Meet & Huddles</span>
-              <span className="setting-sub">Watches Chrome, Brave, Safari & Slack</span>
+              <span className="setting-title">Listen for Meet &amp; Huddles</span>
+              <span className="setting-sub">Watches Chrome, Brave, Safari &amp; Slack</span>
             </div>
             <button
               type="button"
@@ -65,6 +69,110 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
               <span className="mac-toggle-knob" />
             </button>
           </div>
+
+          <div className="setting-row">
+            <div className="setting-text">
+              <span className="setting-title">Launch at login</span>
+              <span className="setting-sub">Closing window keeps Oatmeal in menu bar</span>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={settings.openAtLogin}
+              className={`mac-toggle ${settings.openAtLogin ? 'on' : ''}`}
+              onClick={() => onUpdateSettings({ openAtLogin: !settings.openAtLogin })}
+            >
+              <span className="mac-toggle-knob" />
+            </button>
+          </div>
+        </div>
+
+        <div className="popover-section">
+          <div className="popover-eyebrow">Transcription (Hindi + English)</div>
+
+          <div className="setting-row">
+            <div className="setting-text">
+              <span className="setting-title">Auto-transcribe meetings</span>
+              <span className="setting-sub">Labels Mic as You, Call as Them</span>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={settings.autoTranscribe}
+              className={`mac-toggle ${settings.autoTranscribe ? 'on' : ''}`}
+              onClick={() => onUpdateSettings({ autoTranscribe: !settings.autoTranscribe })}
+            >
+              <span className="mac-toggle-knob" />
+            </button>
+          </div>
+
+          <div className="setting-stack">
+            <span className="setting-sub">Engine</span>
+            <div className="mini-segmented">
+              <button
+                type="button"
+                className={`mini-seg-btn ${settings.transcriptionProvider === 'local-whisper' ? 'active' : ''}`}
+                onClick={() => onUpdateSettings({ transcriptionProvider: 'local-whisper' })}
+              >
+                Local Whisper
+              </button>
+              <button
+                type="button"
+                className={`mini-seg-btn ${settings.transcriptionProvider === 'sarvam' ? 'active' : ''}`}
+                onClick={() => onUpdateSettings({ transcriptionProvider: 'sarvam' })}
+              >
+                Sarvam AI (Hinglish)
+              </button>
+            </div>
+          </div>
+
+          <div className="setting-stack">
+            <span className="setting-sub">Language</span>
+            <div className="mini-segmented">
+              <button
+                type="button"
+                className={`mini-seg-btn ${settings.transcriptionLanguage === 'hinglish' ? 'active' : ''}`}
+                onClick={() => onUpdateSettings({ transcriptionLanguage: 'hinglish' })}
+              >
+                Hinglish
+              </button>
+              <button
+                type="button"
+                className={`mini-seg-btn ${settings.transcriptionLanguage === 'en' ? 'active' : ''}`}
+                onClick={() => onUpdateSettings({ transcriptionLanguage: 'en' })}
+              >
+                English
+              </button>
+              <button
+                type="button"
+                className={`mini-seg-btn ${settings.transcriptionLanguage === 'hi' ? 'active' : ''}`}
+                onClick={() => onUpdateSettings({ transcriptionLanguage: 'hi' })}
+              >
+                Hindi
+              </button>
+            </div>
+          </div>
+
+          {settings.transcriptionProvider === 'local-whisper' ? (
+            <div className="model-hint">
+              {localModel.whisperCliAvailable
+                ? localModel.modelDownloaded
+                  ? `${localModel.modelName} ready locally on Metal GPU.`
+                  : `${localModel.modelName} (~${localModel.modelSizeMB} MB) downloads once on first run.`
+                : 'Install whisper-cpp via Homebrew for local Metal transcription.'}
+            </div>
+          ) : (
+            <div className="setting-stack">
+              <span className="setting-sub">Sarvam API Key (saaras:v4 codemix)</span>
+              <input
+                type="password"
+                className="compact-input"
+                placeholder="Paste api-subscription-key…"
+                value={settings.sarvamApiKey}
+                onChange={(e) => onUpdateSettings({ sarvamApiKey: e.target.value })}
+              />
+            </div>
+          )}
         </div>
 
         <div className="popover-section">
@@ -115,7 +223,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
           <div className="setting-row">
             <div className="setting-text">
               <span className="setting-title">Browser Automation</span>
-              <span className="setting-sub">Reads Meet URL & tab title</span>
+              <span className="setting-sub">Reads Meet URL &amp; tab title</span>
             </div>
             {permissions.automation === 'authorized' ? (
               <span className="perm-allowed">

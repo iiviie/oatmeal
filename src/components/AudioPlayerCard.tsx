@@ -5,6 +5,25 @@ import { buildMediaUrl, formatClock } from '../utils/format';
 
 const SPEEDS = [1, 1.25, 1.5, 2] as const;
 
+function resamplePeaks(peaks: number[], targetCount: number): number[] {
+  if (!Array.isArray(peaks) || peaks.length === 0) {
+    return new Array(targetCount).fill(0.08);
+  }
+  if (peaks.length <= targetCount) return peaks;
+  const out: number[] = [];
+  const bucketSize = peaks.length / targetCount;
+  for (let i = 0; i < targetCount; i++) {
+    const start = Math.floor(i * bucketSize);
+    const end = Math.max(start + 1, Math.floor((i + 1) * bucketSize));
+    let maxVal = 0;
+    for (let j = start; j < end && j < peaks.length; j++) {
+      if (peaks[j] > maxVal) maxVal = peaks[j];
+    }
+    out.push(maxVal);
+  }
+  return out;
+}
+
 interface AudioPlayerCardProps {
   recording: RecordingRecord;
   seekCommand?: { sec: number; nonce: number; autoplay?: boolean } | null;
@@ -62,8 +81,7 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
         : track === 'mic'
           ? recording.peaks.mic
           : recording.peaks.all;
-    if (Array.isArray(raw) && raw.length > 0) return raw;
-    return new Array(100).fill(0.08);
+    return resamplePeaks(raw, 80);
   }, [track, recording.peaks]);
 
   // Keep playbackRate synced
@@ -261,23 +279,28 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
           if (!isDragging) setHoverRatio(null);
         }}
       >
-        {activePeaks.map((amp, idx) => {
-          const barPos = (idx + 0.5) / activePeaks.length;
-          const isPlayed = barPos <= progressRatio;
-          const isPreview =
-            hoverRatio !== null &&
-            !isPlayed &&
-            barPos <= hoverRatio &&
-            barPos >= progressRatio;
-          const heightPx = Math.max(4, Math.round(amp * 46));
-          return (
-            <span
-              key={idx}
-              className={`wave-bar ${isPlayed ? 'played' : isPreview ? 'preview' : ''}`}
-              style={{ height: `${heightPx}px` }}
-            />
-          );
-        })}
+        <div
+          className="waveform-bars"
+          style={{ gridTemplateColumns: `repeat(${activePeaks.length}, minmax(0, 1fr))` }}
+        >
+          {activePeaks.map((amp, idx) => {
+            const barPos = (idx + 0.5) / activePeaks.length;
+            const isPlayed = barPos <= progressRatio;
+            const isPreview =
+              hoverRatio !== null &&
+              !isPlayed &&
+              barPos <= hoverRatio &&
+              barPos >= progressRatio;
+            const heightPx = Math.max(4, Math.round(amp * 46));
+            return (
+              <span
+                key={idx}
+                className={`wave-bar ${isPlayed ? 'played' : isPreview ? 'preview' : ''}`}
+                style={{ height: `${heightPx}px` }}
+              />
+            );
+          })}
+        </div>
 
         {hoverRatio !== null && duration > 0 && (
           <>

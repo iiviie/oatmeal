@@ -1,0 +1,128 @@
+:root {
+  /* Warm paper & linen surfaces */
+  --bg-canvas: #faf9f6;
+  --bg-sidebar: #f4f2ed;
+  --bg-elevated: #ffffff;
+  --bg-recessed: rgba(244, 242, 237, 0.55);
+  --bg-subtle: #ece9e1;
+  --bg-hover: rgba(26, 25, 24, 0.04);
+  --bg-active: rgba(26, 25, 24, 0.07);
+  --bg-floating: rgba(250, 249, 246, 0.92);
+
+  /* Ink hierarchy */
+  --ink-primary: #1a1918;
+  --ink-secondary: #6b6760;
+  --ink-tertiary: #9c978e;
+  --ink-quaternary: #ccc7be;
+
+  /* Borders */
+  --border-hairline: rgba(26, 25, 24, 0.08);
+  --border-subtle: rgba(26, 25, 24, 0.05);
+  --border-strong: rgba(26, 25, 24, 0.15);
+  --border-dashed: rgba(26, 25, 24, 0.14);
+
+  /* Accent & semantic colors */
+  --accent-primary: #b85d32;
+  --accent-primary-hover: #a14f28;
+  --accent-primary-soft: rgba(184, 93, 50, 0.1);
+  --accent-primary-mid: rgba(184, 93, 50, 0.42);
+
+  --status-sage: #4b7a58;
+  --status-sage-soft: rgba(75, 122, 88, 0.12);
+  --status-amber: #c47b2b;
+  --status-amber-soft: rgba(196, 123, 43, 0.12);
+
+  --record-crimson: #c93b32;
+  --record-crimson-text: #a82a22;
+  --record-crimson-soft: rgba(201, 59, 50, 0.1);
+  --record-crimson-border: rgba(201, 59, 50, 0.24);
+
+  /* Shadows */
+  --shadow-row-selected: 0 1px 2px rgba(26, 25, 24, 0.06), 0 0 0 1px rgba(26, 25, 24, 0.05);
+  --shadow-card: 0 1px 3px rgba(26, 25, 24, 0.04), 0 0 0 1px rgba(26, 25, 24, 0.06);
+  --shadow-popover:
+    0 12px 32px -4px rgba(26, 25, 24, 0.12),
+    0 2px 6px rgba(26, 25, 24, 0.05),
+    0 0 0 1px rgba(26, 25, 24, 0.08);
+  --shadow-floating:
+    0 14px 32px -6px rgba(26, 25, 24, 0.16),
+    0 3px 8px rgba(26, 25, 24, 0.06),
+    0 0 0 1px rgba(26, 25, 24, 0.09);
+
+  /* Radii */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 14px;
+  --radius-floating: 16px;
+  --radius-pill: 9999px;
+
+  /* Typography */
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display', system-ui, sans-serif;
+  --font-display: 'SF Pro Display', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-mono: 'SF Mono', ui-monospace, Menlo, monospace;
+
+  /* Motion */
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-ui: cubic-bezier(0.2, 0, 0, 1);
+
+  /* Layout */
+  --titlebar-h: 52px;
+  --sidebar-w: 272px;
+  --sidebar-footer-h: 44px;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+  font-family: var(--font-sans);
+  color: var(--ink-primary);
+  background: var(--bg-canvas);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+button {
+  font-family: inherit;
+  border: none;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+button:focus-visible {
+  outline: 2px solid rgba(184, 93, 50, 0.45);
+  outline-offset: 2px;
+}
+
+/* Thin macOS-style overlay scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(26, 25, 24, 0.14);
+  border-radius: 99px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(26, 25, 24, 0.24);
+}

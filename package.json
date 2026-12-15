@@ -1,0 +1,38 @@
+{
+  "name": "oatmeal",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local-first macOS meeting recorder with automatic Google Meet & Slack Huddle detection",
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "build:native": "bash scripts/build-native.sh",
+    "build:electron": "tsc -p tsconfig.main.json",
+    "build:renderer": "vite build",
+    "build": "npm run build:native && npm run build:electron && npm run build:renderer",
+    "dev": "npm run build:native && npm run build:electron && concurrently -k \"vite --port 5179\" \"wait-on http://localhost:5179 && ELECTRON_DEV_URL=http://localhost:5179 electron .\"",
+    "start": "npm run build && electron .",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.main.json --noEmit"
+  },
+  "dependencies": {
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.5.0",
+    "concurrently": "^9.1.2",
+    "electron": "^36.3.1",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.4",
+    "wait-on": "^8.0.3"
+  },
+  "allowScripts": {
+    "electron@36.9.5": true,
+    "esbuild@0.25.12": true
+  }
+}

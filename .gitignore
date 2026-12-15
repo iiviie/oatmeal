@@ -1,0 +1,9 @@
+node_modules/
+dist/
+dist-electron/
+native/.build/
+native/bin/
+*.log
+.DS_Store
+recordings/
+coverage/

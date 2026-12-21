@@ -163,6 +163,8 @@
   font-size: 12px;
   line-height: 16px;
   color: var(--ink-secondary);
+  white-space: nowrap;
+  overflow: hidden;
 }
 
 .meta-sep {
@@ -259,6 +261,7 @@
   position: fixed;
   inset: 0;
   z-index: 40;
+  -webkit-app-region: no-drag;
 }
 
 .modal-scrim {
@@ -273,6 +276,7 @@
   justify-content: center;
   padding: 24px;
   animation: fade-in 120ms ease-out;
+  -webkit-app-region: no-drag;
 }
 
 @keyframes fade-in {
@@ -294,6 +298,9 @@
     0 0 0 1px rgba(26, 25, 24, 0.08);
   overflow: hidden;
   animation: pop-in 160ms var(--ease-out-expo);
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
 }
 
 @keyframes pop-in {
@@ -313,6 +320,7 @@
   align-items: center;
   justify-content: space-between;
   border-bottom: 1px solid var(--border-hairline);
+  flex-shrink: 0;
 }
 
 .sheet-tabs {
@@ -365,6 +373,8 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .sheet-group {
@@ -372,6 +382,7 @@
   border-radius: 10px;
   box-shadow: 0 1px 2px rgba(26, 25, 24, 0.03), 0 0 0 1px var(--border-hairline);
   overflow: hidden;
+  flex-shrink: 0;
 }
 
 .sheet-row {
@@ -396,6 +407,10 @@
 .sheet-row-clickable {
   text-align: left;
   transition: background-color 120ms;
+}
+
+.sheet-row-clickable:focus-visible {
+  outline-offset: -3px;
 }
 
 .sheet-row-clickable:hover {
@@ -468,7 +483,7 @@
   padding: 0 10px;
   border-radius: var(--radius-pill);
   background: var(--accent-primary-soft);
-  color: var(--accent-primary);
+  color: var(--accent-primary-text);
   font-size: 12px;
   font-weight: 600;
   flex-shrink: 0;
@@ -486,6 +501,9 @@
   font-size: 12.5px;
   color: var(--ink-secondary);
   transition: color 120ms;
+  padding: 5px 6px;
+  margin: -5px -6px;
+  border-radius: var(--radius-sm);
 }
 
 .sheet-folder-btn:hover {
@@ -509,6 +527,7 @@
   font-weight: 500;
   color: var(--ink-secondary);
   transition: background-color 120ms, color 120ms, box-shadow 120ms;
+  white-space: nowrap;
 }
 
 .inline-seg-btn:hover {
@@ -533,6 +552,8 @@
   font-family: inherit;
   outline: none;
   user-select: text;
+  min-width: 0;
+  text-overflow: ellipsis;
 }
 
 .sheet-key-input:focus {
@@ -627,6 +648,7 @@
   padding: 12px;
   z-index: 60;
   animation: pop-in 130ms var(--ease-out-expo);
+  -webkit-app-region: no-drag;
 }
 
 .delete-popover-title {
@@ -680,6 +702,7 @@
   flex: 1;
   overflow-y: auto;
   padding: 10px clamp(20px, 5vw, 44px) 44px;
+  scrollbar-gutter: stable;
 }
 
 .detail-column {
@@ -734,6 +757,7 @@
   outline: none;
   transition: background-color 120ms, border-color 120ms, box-shadow 120ms;
   user-select: text;
+  text-overflow: ellipsis;
 }
 
 .title-input:hover {
@@ -742,7 +766,7 @@
 
 .title-input:focus {
   background: var(--bg-elevated);
-  border-color: rgba(184, 93, 50, 0.45);
+  border-color: var(--accent-primary);
   box-shadow: 0 0 0 3px var(--accent-primary-soft);
 }
 
@@ -828,6 +852,9 @@
   font-size: 11.5px;
   font-weight: 500;
   color: var(--ink-tertiary);
+  padding: 5px 6px;
+  margin: -5px -6px;
+  border-radius: var(--radius-sm);
 }
 
 .time-remaining-btn:hover {
@@ -862,7 +889,7 @@
 
 .speed-pill.boosted {
   background: var(--accent-primary-soft);
-  color: var(--accent-primary);
+  color: var(--accent-primary-text);
 }
 
 .transport-center {
@@ -948,15 +975,6 @@
 }
 
 /* ── Quiet Future Placeholder ────────────────────────────────── */
-.future-card {
-  margin-top: 20px;
-  border: 1px dashed var(--border-dashed);
-  background: var(--bg-recessed);
-  border-radius: var(--radius-lg);
-  padding: 26px 24px;
-  text-align: center;
-}
-
 .future-icon {
   color: var(--ink-tertiary);
   margin-bottom: 8px;
@@ -1070,7 +1088,7 @@
 }
 
 .meter-status.warn {
-  color: var(--status-amber);
+  color: var(--status-amber-text);
 }
 
 .live-actions {
@@ -1099,6 +1117,8 @@
   align-items: center;
   gap: 7px;
   transition: background-color 120ms;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .stop-recording-btn:hover {
@@ -1201,11 +1221,18 @@
   color: var(--ink-primary);
 }
 
+.inline-perm-link:hover {
+  text-decoration: underline;
+}
+
 .inline-perm-link {
   font-size: 12px;
   font-weight: 600;
-  color: var(--accent-primary);
+  color: var(--accent-primary-text);
   flex-shrink: 0;
+  padding: 5px 6px;
+  margin: -5px -6px;
+  border-radius: var(--radius-sm);
 }
 
 /* ── Speaker-Attributed Transcript Panel ─────────────────────── */
@@ -1240,13 +1267,16 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .transcript-head-actions {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-shrink: 0;
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .transcript-action-btn {
@@ -1262,6 +1292,8 @@
   font-weight: 500;
   color: var(--ink-secondary);
   transition: background-color 120ms, color 120ms, border-color 120ms;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .transcript-action-btn:hover {
@@ -1352,6 +1384,8 @@
   font-size: 12.5px;
   line-height: 18px;
   color: var(--record-crimson-text);
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 
 .transcript-error-actions {
@@ -1407,7 +1441,7 @@
 }
 
 .speaker-label.them {
-  color: var(--accent-primary);
+  color: var(--accent-primary-text);
 }
 
 .turn-timestamp {
@@ -1416,6 +1450,13 @@
   color: var(--ink-tertiary);
   padding: 1px 5px;
   border-radius: 4px;
+  position: relative;
+}
+
+.turn-timestamp::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
 }
 
 .turn-timestamp:hover {
@@ -1428,6 +1469,7 @@
   line-height: 1.6;
   color: var(--ink-primary);
   user-select: text;
+  overflow-wrap: anywhere;
 }
 
 /* ── Notes & Transcript Tabs ─────────────────────────────────── */
@@ -1441,6 +1483,7 @@
   justify-content: space-between;
   gap: 10px;
   margin-bottom: 14px;
+  flex-wrap: wrap;
 }
 
 .content-tabs {
@@ -1450,6 +1493,7 @@
   background: var(--bg-sidebar);
   border: 1px solid var(--border-subtle);
   gap: 2px;
+  flex-shrink: 0;
 }
 
 .content-tab {
@@ -1496,6 +1540,7 @@
   padding: 2px 2px 20px;
   color: var(--ink-primary);
   user-select: text;
+  overflow-wrap: anywhere;
 }
 
 .notes-h2 {
@@ -1607,14 +1652,14 @@
   height: 18px;
   border-radius: 4px;
   background: var(--accent-primary-soft);
-  color: var(--accent-primary);
+  color: var(--accent-primary-text);
   font-size: 11px;
   font-weight: 500;
   transition: background-color 120ms, color 120ms;
 }
 
 .note-ts-chip:hover {
-  background: var(--accent-primary);
+  background: var(--accent-primary-text);
   color: var(--bg-canvas);
 }
 
@@ -1624,6 +1669,10 @@
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-card);
   overflow: hidden;
+}
+
+.notes-editor-wrap:focus-within {
+  box-shadow: var(--shadow-card), 0 0 0 2px var(--accent-primary-mid);
 }
 
 .notes-textarea {

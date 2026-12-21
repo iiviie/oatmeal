@@ -1,4 +1,6 @@
 :root {
+  color-scheme: light;
+
   /* Warm paper & linen surfaces */
   --bg-canvas: #faf9f6;
   --bg-sidebar: #f4f2ed;
@@ -11,8 +13,8 @@
 
   /* Ink hierarchy */
   --ink-primary: #1a1918;
-  --ink-secondary: #6b6760;
-  --ink-tertiary: #9c978e;
+  --ink-secondary: #5f5b54;
+  --ink-tertiary: #706b63;
   --ink-quaternary: #ccc7be;
 
   /* Borders */
@@ -24,12 +26,14 @@
   /* Accent & semantic colors */
   --accent-primary: #b85d32;
   --accent-primary-hover: #a14f28;
+  --accent-primary-text: #9a4b26;
   --accent-primary-soft: rgba(184, 93, 50, 0.1);
   --accent-primary-mid: rgba(184, 93, 50, 0.42);
 
   --status-sage: #4b7a58;
   --status-sage-soft: rgba(75, 122, 88, 0.12);
   --status-amber: #c47b2b;
+  --status-amber-text: #92580f;
   --status-amber-soft: rgba(196, 123, 43, 0.12);
 
   --record-crimson: #c93b32;
@@ -103,15 +107,20 @@ button {
   cursor: pointer;
 }
 
-button:focus-visible {
-  outline: 2px solid rgba(184, 93, 50, 0.45);
+:where(button:disabled) {
+  opacity: 0.5;
+  cursor: default;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent-primary);
   outline-offset: 2px;
 }
 
 /* Thin macOS-style overlay scrollbars */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 10px;
+  height: 10px;
 }
 
 ::-webkit-scrollbar-track {
@@ -119,10 +128,29 @@ button:focus-visible {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(26, 25, 24, 0.14);
+  min-height: 32px;
+  background: rgba(26, 25, 24, 0.24);
+  background-clip: padding-box;
+  border: 2px solid transparent;
   border-radius: 99px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(26, 25, 24, 0.24);
+  background-color: rgba(26, 25, 24, 0.4);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  /* A frozen spinner reads as a hang */
+  .transcript-spinner {
+    animation-duration: 2s !important;
+    animation-iteration-count: infinite !important;
+  }
 }

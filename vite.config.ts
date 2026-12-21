@@ -30,6 +30,8 @@ const contentSecurityPolicy = (): Plugin => ({
 export default defineConfig({
   plugins: [react(), contentSecurityPolicy()],
   base: './',
+  // `npm run dev` points Electron at a fixed port, so fail instead of moving to another one.
+  server: { strictPort: true },
   resolve: {
     alias: {
       '@shared': path.resolve(__dirname, 'shared'),

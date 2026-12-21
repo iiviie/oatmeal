@@ -72,13 +72,30 @@ function renderInline(
   onSeekTo: (sec: number) => void,
   keyPrefix: string
 ): React.ReactNode[] {
-  // Matches [mm:ss] or [h:mm:ss], **bold**, `code`, or *italic*
-  const tokenRegex = /(\[\d{1,3}:\d{2}(?::\d{2})?\]|\*\*[^*]+\*\*|`[^`]+`|\*(?!\s)[^*]+(?<!\s)\*)/g;
+  // Matches [label](http url), [mm:ss] or [h:mm:ss], **bold**, `code`, or *italic*
+  const tokenRegex =
+    /(\[[^\[\]]+\]\(https?:\/\/[^\s()]+(?:\([^\s()]*\)[^\s()]*)*\)|\[\d{1,3}:\d{2}(?::\d{2})?\]|\*\*[^*]+\*\*|`[^`]+`|\*(?!\s)[^*]+(?<!\s)\*)/gi;
   const parts = text.split(tokenRegex);
 
   return parts.map((part, idx) => {
     const key = `${keyPrefix}-${idx}`;
     if (!part) return null;
+
+    const link = part.match(/^\[([^\[\]]+)\]\((https?:\/\/\S+)\)$/i);
+    if (link) {
+      return (
+        <a
+          key={key}
+          className="note-link"
+          href={link[2]}
+          target="_blank"
+          rel="noreferrer"
+          title={link[2]}
+        >
+          {renderInline(link[1], onSeekTo, key)}
+        </a>
+      );
+    }
 
     if (/^\[\d{1,3}:\d{2}(?::\d{2})?\]$/.test(part)) {
       const label = part.slice(1, -1);
@@ -141,6 +158,7 @@ const NotesBody = memo(function NotesBody({ markdown, onSeekTo, onToggle }: Note
     }
   };
 
+  let quoteEnd = 0;
   let fence: string[] | null = null;
   const flushFence = (key: string) => {
     if (!fence) return;
@@ -213,6 +231,28 @@ const NotesBody = memo(function NotesBody({ markdown, onSeekTo, onToggle }: Note
       return;
     }
 
+    if (trimmed.startsWith('>')) {
+      if (idx < quoteEnd) return;
+      flushList(`list-${idx}`);
+      const quoted: React.ReactNode[] = [];
+      for (quoteEnd = idx; lines[quoteEnd]?.trim().startsWith('>'); quoteEnd++) {
+        const content = lines[quoteEnd].trim().replace(/^(?:>\s*)+/, '');
+        if (content) {
+          quoted.push(
+            <p key={`q-${quoteEnd}`}>{renderInline(content, onSeekTo, `q-${quoteEnd}`)}</p>
+          );
+        }
+      }
+      if (quoted.length > 0) {
+        elements.push(
+          <blockquote key={`quote-${idx}`} className="notes-quote">
+            {quoted}
+          </blockquote>
+        );
+      }
+      return;
+    }
+
     const checkMatch = rawLine.match(/^(\s*)[-*+]\s+\[([ xX])\]\s+(.*)$/);
     if (checkMatch) {
       const checked = checkMatch[2].toLowerCase() === 'x';
@@ -242,6 +282,18 @@ const NotesBody = memo(function NotesBody({ markdown, onSeekTo, onToggle }: Note
       listItems.push(
         <li key={`li-${idx}`} className={`notes-bullet ${nested ? 'nested' : ''}`}>
           {renderInline(content, onSeekTo, `li-${idx}`)}
+        </li>
+      );
+      return;
+    }
+
+    const numberMatch = rawLine.match(/^(\s*)(\d{1,3}[.)])\s+(.*)$/);
+    if (numberMatch) {
+      const nested = /\t| {2}/.test(numberMatch[1]);
+      listItems.push(
+        <li key={`num-${idx}`} className={`notes-numbered ${nested ? 'nested' : ''}`}>
+          <span className="notes-number tabular">{numberMatch[2]}</span>
+          <span>{renderInline(numberMatch[3], onSeekTo, `num-${idx}`)}</span>
         </li>
       );
       return;

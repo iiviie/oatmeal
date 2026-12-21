@@ -231,6 +231,7 @@ export const App: React.FC = () => {
 
       if (e.metaKey && e.key === ',') {
         e.preventDefault();
+        setConfirmDeleteOpen(false);
         setSettingsOpen((v) => !v);
         return;
       }
@@ -334,7 +335,10 @@ export const App: React.FC = () => {
         onToggleRecord={() => void handleToggleRecord()}
         watcher={state.watcher}
         settingsOpen={settingsOpen}
-        onToggleSettings={() => setSettingsOpen((v) => !v)}
+        onToggleSettings={() => {
+          setConfirmDeleteOpen(false);
+          setSettingsOpen((v) => !v);
+        }}
       />
 
       <main className="detail-pane">

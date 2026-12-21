@@ -560,6 +560,9 @@ export const App: React.FC = () => {
                   progress.status !== 'done' &&
                   progress.status !== 'error';
                 const isGeneratingNotes = notesJob?.status === 'generating';
+                const setupStage = state.transcriptionSetup?.stage;
+                const isSettingUp =
+                  setupStage === 'installing-runtime' || setupStage === 'downloading-model';
                 const hasNotes = Boolean(selectedRecording.notes?.markdown?.trim());
                 const segCount = selectedRecording.transcript?.segments?.length ?? 0;
 
@@ -633,13 +636,14 @@ export const App: React.FC = () => {
                                 )}
                               </button>
                             )}
-                            {!editingNotes &&
+                            {hasNotes &&
+                              !editingNotes &&
                               !isGeneratingNotes &&
                               segCount > 0 &&
                               !describeMissingAgent(state.settings, state.notesAgents) && (
                               <button
                                 type="button"
-                                className={`transcript-action-btn ${!hasNotes ? 'primary' : ''}`}
+                                className="transcript-action-btn"
                                 onClick={(e) => {
                                   e.currentTarget.blur();
                                   void attempt(
@@ -647,22 +651,13 @@ export const App: React.FC = () => {
                                     'Could not generate notes.'
                                   );
                                 }}
-                                title={hasNotes ? 'Write notes again' : 'Generate notes'}
-                                aria-label={hasNotes ? 'Write notes again' : 'Generate notes'}
+                                title="Write notes again"
+                                aria-label="Write notes again"
                               >
-                                {hasNotes ? (
-                                  <>
-                                    <RefreshCw size={12.5} strokeWidth={1.8} />
-                                  </>
-                                ) : (
-                                  <>
-                                    <Sparkles size={13} strokeWidth={1.8} />
-                                    <span>Generate</span>
-                                  </>
-                                )}
+                                <RefreshCw size={12.5} strokeWidth={1.8} />
                               </button>
                             )}
-                            {!editingNotes && !isGeneratingNotes && (
+                            {hasNotes && !editingNotes && !isGeneratingNotes && (
                               <button
                                 type="button"
                                 className="transcript-action-btn"
@@ -670,8 +665,8 @@ export const App: React.FC = () => {
                                   e.currentTarget.blur();
                                   setEditingNotes(true);
                                 }}
-                                title={hasNotes ? 'Edit notes' : 'Write notes'}
-                                aria-label={hasNotes ? 'Edit notes' : 'Write notes'}
+                                title="Edit notes"
+                                aria-label="Edit notes"
                               >
                                 <Pencil size={12} strokeWidth={1.8} />
                               </button>
@@ -697,7 +692,7 @@ export const App: React.FC = () => {
                                 )}
                               </button>
                             )}
-                            {!isBusy && (
+                            {!isBusy && (selectedRecording.transcript || isSettingUp) && (
                               <button
                                 type="button"
                                 className={`transcript-action-btn ${!selectedRecording.transcript ? 'primary' : ''}`}

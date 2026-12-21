@@ -36,7 +36,7 @@ export function describeTranscription(
   setup: TranscriptionSetup | undefined,
   canPrepare: boolean
 ): RowView {
-  const why = 'Turns each recording into text you can read and search.';
+  const why = 'Turns recordings into text.';
   if (settings.transcriptionProvider === 'sarvam') {
     const hasKey = Boolean(settings.sarvamApiKey.trim());
     return {
@@ -113,7 +113,7 @@ export function describeTranscription(
   }
 
   return {
-    why: `${why} One-time download, ${size}. It then runs on this Mac.`,
+    why: `${why} One-time download, ${size}. Runs on this Mac.`,
     status: lowDisk ? 'Low disk space' : 'Not downloaded',
     warn: lowDisk,
     help: diskNote ?? (canPrepare ? undefined : 'It downloads the first time you transcribe.'),
@@ -182,7 +182,7 @@ export function describeNotes(settings: AppSettings, agents: NotesAgentAvailabil
   return {
     why: byHand,
     status: provider === 'auto' ? 'Automatic: none found' : `${info[provider].name} not found`,
-    help: 'Install and sign in to the Codex or Claude command-line app to have notes written for you.',
+    help: 'Install Codex or Claude Code to have notes written for you.',
     action: 'recheck',
     actionLabel: 'Check again',
   };
@@ -415,7 +415,7 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                     ? 'Restricted'
                     : status === 'denied'
                       ? 'Turned off'
-                      : 'Not allowed yet',
+                      : '',
               help: isPending
                 ? undefined
                 : restricted

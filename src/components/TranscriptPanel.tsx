@@ -269,10 +269,22 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
       {!isBusy && !showSetup && !transcript && !jobFailed && !setupFailed && (
         <div className="transcript-empty-card">
           <div className="future-title">No transcript yet</div>
-          <p className="future-sub">
-            Press <strong>Transcribe</strong> to turn this into text.
-            {setup?.stage === 'idle' && ' The first time also downloads what it needs.'}
-          </p>
+          {setup?.stage === 'idle' && (
+            <p className="future-sub">The first time also downloads what it needs.</p>
+          )}
+          <div className="notes-empty-actions">
+            <button
+              type="button"
+              className="notes-empty-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onTranscribe();
+              }}
+            >
+              <Sparkles size={13} strokeWidth={1.8} />
+              <span>Transcribe</span>
+            </button>
+          </div>
         </div>
       )}
     </section>

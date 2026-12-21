@@ -821,7 +821,7 @@
 }
 
 .btn-danger:hover {
-  background: #d04f45;
+  background: #cb483e;
 }
 
 .detail-scroll {
@@ -1121,7 +1121,31 @@
   cursor: not-allowed;
 }
 
-/* ── Quiet Future Placeholder ────────────────────────────────── */
+/* Small windows: give the waveform the room */
+@media (max-width: 920px) {
+  .sidebar {
+    width: 224px;
+  }
+
+  .player-card {
+    padding: 0 12px;
+    gap: 8px;
+  }
+
+  .player-transport {
+    gap: 0;
+  }
+
+  .waveform-bars {
+    gap: 1px;
+  }
+
+  .stem-btn {
+    padding: 0 7px;
+  }
+}
+
+/* ── Empty Panel Text ────────────────────────────────── */
 .future-icon {
   color: var(--ink-tertiary);
   margin-bottom: 8px;
@@ -1854,6 +1878,10 @@
   user-select: text;
 }
 
+.notes-textarea::-webkit-resizer {
+  background: transparent;
+}
+
 .notes-editor-bar {
   padding: 10px 14px;
   border-top: 1px solid var(--border-subtle);
@@ -2030,6 +2058,10 @@
   gap: 4px;
   font-size: 12px;
   color: var(--ink-tertiary);
+}
+
+.setup-status:empty {
+  display: none;
 }
 
 .setup-status.ok {

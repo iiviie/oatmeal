@@ -70,6 +70,19 @@ export function writeFileAtomic(filePath: string, data: string, mode = 0o644): v
   }
 }
 
+/** True for a finished file, including one with LIST/ID3-style chunks after its audio. */
+function endsInWholeChunks(fd: number, start: number, size: number): boolean {
+  const head = Buffer.alloc(8);
+  let pos = start;
+  while (pos + 8 <= size) {
+    fs.readSync(fd, head, 0, 8, pos);
+    if (!/^[\x20-\x7e]{4}$/.test(head.toString('latin1', 0, 4))) return false;
+    const chunkSize = head.readUInt32LE(4);
+    pos += 8 + chunkSize + (chunkSize % 2);
+  }
+  return pos === size;
+}
+
 /**
  * Seconds of audio actually on disk (0 if none). With `repair`, header sizes left stale by
  * a killed writer are corrected so players can read the whole file.
@@ -90,6 +103,9 @@ export function inspectWav(filePath: string, repair = false): number {
       if (chunkId === 'fmt ' && offset + 20 <= head.length) byteRate = head.readUInt32LE(offset + 16);
       if (chunkId === 'data') {
         const dataBytes = size - offset - 8;
+        if (chunkSize > 0 && endsInWholeChunks(fd, offset + 8 + chunkSize + (chunkSize % 2), size)) {
+          return byteRate > 0 ? chunkSize / byteRate : 0;
+        }
         if (repair && dataBytes > 0 && chunkSize !== dataBytes && size - 8 <= 0xffffffff) {
           const len = Buffer.alloc(4);
           len.writeUInt32LE(dataBytes);

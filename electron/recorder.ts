@@ -178,12 +178,12 @@ export class NativeRecorder extends EventEmitter {
         child.kill('SIGTERM');
       }
 
-      // Mixing time grows with length, and SIGTERM aborts the mix, so allow long meetings longer
+      // Mixing time grows with length. SIGTERM lets the helper finish its mix; SIGKILL would lose it
       const elapsedMs = Date.now() - this.startTime;
       let forceTimer: NodeJS.Timeout | undefined;
       const killTimer = setTimeout(() => {
         child.kill('SIGTERM');
-        forceTimer = setTimeout(() => child.kill('SIGKILL'), 5000);
+        forceTimer = setTimeout(() => child.kill('SIGKILL'), 60_000);
       }, 30_000 + elapsedMs * 0.05);
 
       child.once('close', () => {

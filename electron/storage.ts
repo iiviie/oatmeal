@@ -21,9 +21,10 @@ export function getDefaultSettings(): AppSettings {
     recordingsDir: getDefaultRecordingsDir(),
     openAtLogin: true,
     autoTranscribe: true,
-    transcriptionProvider: 'local-whisper',
+    transcriptionProvider: 'local-rumble',
     transcriptionLanguage: 'hinglish',
     sarvamApiKey: '',
+    rumbleDefaultApplied: true,
   };
 }
 
@@ -69,6 +70,16 @@ export class LocalStorage {
           fs.existsSync(path.join(merged.recordingsDir, '.git'))
         ) {
           merged.recordingsDir = defaults.recordingsDir;
+        }
+        // One-time migration from legacy default local-whisper -> local-rumble
+        if (!parsed.rumbleDefaultApplied && merged.transcriptionProvider === 'local-whisper') {
+          merged.transcriptionProvider = 'local-rumble';
+          merged.rumbleDefaultApplied = true;
+          try {
+            fs.writeFileSync(this.settingsPath, JSON.stringify(merged, null, 2));
+          } catch {
+            // ignore
+          }
         }
         return merged;
       }

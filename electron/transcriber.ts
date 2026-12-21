@@ -1,9 +1,10 @@
-import { execFile } from 'child_process';
+import { execFile, spawn } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
 import https from 'https';
 import os from 'os';
 import path from 'path';
+import readline from 'readline';
 import { promisify } from 'util';
 import {
   AppSettings,
@@ -22,6 +23,7 @@ const MODEL_FILENAME = 'ggml-large-v3-turbo-q5_0.bin';
 const MODEL_URL =
   'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin';
 const MODEL_SIZE_MB = 574;
+const RUMBLE_MODEL_ID = 'cagataydev/rumble-2-flash-mlx-8bit';
 
 const HALLUCINATION_PATTERNS = [
   /^\[.*\]$/,
@@ -60,15 +62,17 @@ function normalizeText(text: string): string {
     .trim();
 }
 
-function tokenJaccard(a: string, b: string): number {
+function tokenSimilarity(a: string, b: string): { jaccard: number; containment: number } {
   const setA = new Set(normalizeText(a).split(' ').filter(Boolean));
   const setB = new Set(normalizeText(b).split(' ').filter(Boolean));
-  if (setA.size === 0 || setB.size === 0) return 0;
+  if (setA.size === 0 || setB.size === 0) return { jaccard: 0, containment: 0 };
   let inter = 0;
   for (const tok of setA) {
     if (setB.has(tok)) inter++;
   }
-  return inter / (setA.size + setB.size - inter);
+  const jaccard = inter / (setA.size + setB.size - inter);
+  const containment = inter / Math.min(setA.size, setB.size);
+  return { jaccard, containment };
 }
 
 function overlapRatio(aStart: number, aEnd: number, bStart: number, bEnd: number): number {
@@ -104,13 +108,14 @@ export function mergeDualStemTranscripts(
     .filter((s) => s.text.length > 0);
 
   // Suppress speaker-to-mic bleed: if a `mic` segment overlaps strongly in time with a
-  // `system` segment AND shares >= 55% words, it's remote audio leaking into the mic.
+  // `system` segment AND shares >= 55% words (or >= 68% containment when lengths differ),
+  // it's remote audio leaking into the laptop mic.
   const filteredMic = cleanMic.filter((micSeg) => {
     for (const sysSeg of cleanSys) {
       const ov = overlapRatio(micSeg.startSec, micSeg.endSec, sysSeg.startSec, sysSeg.endSec);
-      if (ov >= 0.55) {
-        const sim = tokenJaccard(micSeg.text, sysSeg.text);
-        if (sim >= 0.55) {
+      if (ov >= 0.5) {
+        const { jaccard, containment } = tokenSimilarity(micSeg.text, sysSeg.text);
+        if (jaccard >= 0.55 || containment >= 0.72) {
           return false;
         }
       }
@@ -151,7 +156,7 @@ export function mergeDualStemTranscripts(
  */
 export function hasAudibleEnergy(
   wavPath: string,
-  rmsThreshold = 0.008,
+  rmsThreshold = 0.0045,
   minActiveWindows = 2
 ): boolean {
   if (!fs.existsSync(wavPath)) return false;
@@ -311,14 +316,32 @@ export function parseWhisperJson(jsonPath: string, speaker: SpeakerRole): Transc
   return out;
 }
 
+function resolveRumbleScriptPath(): string {
+  const candidates = [
+    path.resolve(process.resourcesPath || '', 'native/rumble_transcribe.py'),
+    path.resolve(__dirname, '../../../native/rumble_transcribe.py'),
+    path.resolve(__dirname, '../../native/rumble_transcribe.py'),
+    path.resolve(process.cwd(), 'native/rumble_transcribe.py'),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return candidates[0];
+}
+
 // MARK: - Transcriber Orchestrator
 
 export class TranscriberService {
+  private readonly userDataDir: string;
   private readonly modelsDir: string;
+  private readonly rumbleVenvDir: string;
   private downloadPromise: Promise<string> | null = null;
+  private rumbleSetupPromise: Promise<string> | null = null;
 
   constructor(userDataDir: string) {
+    this.userDataDir = userDataDir;
     this.modelsDir = path.join(userDataDir, 'models');
+    this.rumbleVenvDir = path.join(userDataDir, 'rumble-venv');
     fs.mkdirSync(this.modelsDir, { recursive: true });
   }
 
@@ -326,16 +349,70 @@ export class TranscriberService {
     return path.join(this.modelsDir, MODEL_FILENAME);
   }
 
+  public getRumblePythonPath(): string {
+    return path.join(this.rumbleVenvDir, 'bin', 'python');
+  }
+
+  public isRumbleModelCached(): boolean {
+    const hfCache = path.join(
+      os.homedir(),
+      '.cache',
+      'huggingface',
+      'hub',
+      'models--cagataydev--rumble-2-flash-mlx-8bit',
+      'snapshots'
+    );
+    try {
+      if (!fs.existsSync(hfCache)) return false;
+      const snaps = fs.readdirSync(hfCache);
+      return snaps.length > 0;
+    } catch {
+      return false;
+    }
+  }
+
   public getLocalModelStatus(): LocalModelStatus {
     const modelPath = this.getModelPath();
     const downloaded = fs.existsSync(modelPath) && fs.statSync(modelPath).size > 200_000_000;
     return {
+      rumbleVenvReady: fs.existsSync(this.getRumblePythonPath()),
+      rumbleModelCached: this.isRumbleModelCached(),
       whisperCliAvailable: Boolean(findExecutable('whisper-cli')),
       ffmpegAvailable: Boolean(findExecutable('ffmpeg')),
       modelDownloaded: downloaded,
       modelName: 'Whisper Large v3 Turbo',
       modelSizeMB: MODEL_SIZE_MB,
     };
+  }
+
+  private async ensureRumbleVenv(
+    onStatus: (detail: string) => void
+  ): Promise<string> {
+    const py = this.getRumblePythonPath();
+    if (fs.existsSync(py)) return py;
+    if (this.rumbleSetupPromise) return this.rumbleSetupPromise;
+
+    this.rumbleSetupPromise = (async () => {
+      const uv = findExecutable('uv');
+      if (!uv) {
+        throw new Error('uv is required to set up Rumble-2-Flash MLX (brew install uv).');
+      }
+      onStatus('Setting up Rumble-2-Flash MLX runtime (one-time)…');
+      fs.mkdirSync(this.userDataDir, { recursive: true });
+      await execFileAsync(uv, ['venv', '--python', '3.12', this.rumbleVenvDir], {
+        timeout: 120000,
+      });
+      await execFileAsync(
+        uv,
+        ['pip', 'install', '--python', py, 'mlx-audio', 'soundfile'],
+        { timeout: 300000 }
+      );
+      return py;
+    })().finally(() => {
+      this.rumbleSetupPromise = null;
+    });
+
+    return this.rumbleSetupPromise;
   }
 
   public async ensureLocalModel(
@@ -459,16 +536,30 @@ export class TranscriberService {
           modelLabel:
             settings.transcriptionProvider === 'sarvam'
               ? 'Sarvam Saaras v4 (Hinglish)'
-              : 'Whisper Large v3 Turbo (Local)',
+              : settings.transcriptionProvider === 'local-rumble'
+                ? 'Rumble-2-Flash (MLX)'
+                : 'Whisper Large v3 Turbo (Local)',
           createdAt: Date.now(),
         };
       }
 
       if (settings.transcriptionProvider === 'sarvam') {
         if (!settings.sarvamApiKey.trim()) {
-          throw new Error('Add your Sarvam AI API key in Settings, or switch to Local Whisper.');
+          throw new Error('Add your Sarvam AI API key in Settings, or switch to Rumble-2-Flash.');
         }
         return await this.runSarvamDualStem(
+          recording,
+          settings,
+          ffmpegPath,
+          workDir,
+          hasMic,
+          hasSys,
+          emitProgress
+        );
+      }
+
+      if (settings.transcriptionProvider === 'local-rumble') {
+        return await this.runLocalRumbleDualStem(
           recording,
           settings,
           ffmpegPath,
@@ -491,6 +582,152 @@ export class TranscriberService {
     } finally {
       fs.rmSync(workDir, { recursive: true, force: true });
     }
+  }
+
+  // MARK: - Local Rumble-2-Flash (Apple Silicon MLX)
+
+  private async runLocalRumbleDualStem(
+    recording: RecordingRecord,
+    settings: AppSettings,
+    ffmpegPath: string,
+    workDir: string,
+    hasMic: boolean,
+    hasSys: boolean,
+    emitProgress: (progress: TranscriptionProgress) => void
+  ): Promise<TranscriptData> {
+    const scriptPath = resolveRumbleScriptPath();
+    if (!fs.existsSync(scriptPath)) {
+      throw new Error(`Rumble-2-Flash runner script missing at ${scriptPath}`);
+    }
+
+    const pyBin = await this.ensureRumbleVenv((detail) => {
+      emitProgress({
+        recordingId: recording.id,
+        status: 'downloading-model',
+        detail,
+      });
+    });
+
+    const args = [scriptPath, '--language', settings.transcriptionLanguage, '--model', RUMBLE_MODEL_ID];
+    let mic16k: string | undefined;
+    let sys16k: string | undefined;
+
+    if (hasMic && recording.files.mic) {
+      mic16k = path.join(workDir, 'mic_16k.wav');
+      await convertTo16kMonoWav(ffmpegPath, recording.files.mic, mic16k);
+      args.push('--mic', mic16k);
+    }
+
+    if (hasSys && recording.files.system) {
+      sys16k = path.join(workDir, 'sys_16k.wav');
+      await convertTo16kMonoWav(ffmpegPath, recording.files.system, sys16k);
+      args.push('--system', sys16k);
+    }
+
+    const outJson = path.join(workDir, 'rumble_out.json');
+    args.push('--out', outJson);
+
+    if (!this.isRumbleModelCached()) {
+      emitProgress({
+        recordingId: recording.id,
+        status: 'downloading-model',
+        detail: 'Downloading Rumble-2-Flash (~726 MB, one-time)…',
+      });
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(pyBin, args, {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: {
+          ...process.env,
+          PATH: `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:${process.env.PATH || ''}`,
+          HF_HUB_DISABLE_PROGRESS_BARS: '1',
+        },
+      });
+
+      const rl = readline.createInterface({ input: child.stdout });
+      let stderrBuf = '';
+
+      rl.on('line', (line) => {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('{')) return;
+        try {
+          const ev = JSON.parse(trimmed) as {
+            type?: string;
+            stage?: string;
+            detail?: string;
+            speaker?: string;
+            pct?: number;
+          };
+          if (ev.type === 'status') {
+            const status =
+              ev.stage === 'transcribing-mic'
+                ? 'transcribing-mic'
+                : ev.stage === 'transcribing-system'
+                  ? 'transcribing-system'
+                  : 'preparing';
+            emitProgress({
+              recordingId: recording.id,
+              status,
+              detail: ev.detail || 'Running Rumble-2-Flash…',
+            });
+          } else if (ev.type === 'progress') {
+            emitProgress({
+              recordingId: recording.id,
+              status: ev.speaker === 'them' ? 'transcribing-system' : 'transcribing-mic',
+              progressPct: ev.pct,
+              detail:
+                ev.speaker === 'them'
+                  ? `Transcribing meeting audio (Them)…`
+                  : `Transcribing your voice (You)…`,
+            });
+          }
+        } catch {
+          // ignore non-JSON stdout lines
+        }
+      });
+
+      child.stderr.on('data', (chunk) => {
+        stderrBuf += chunk.toString();
+      });
+
+      child.on('error', (err) => reject(err));
+      child.on('close', (code) => {
+        if (code === 0) resolve();
+        else reject(new Error(`Rumble-2-Flash exited (${code}): ${stderrBuf.slice(-260)}`));
+      });
+    });
+
+    if (!fs.existsSync(outJson)) {
+      throw new Error('Rumble-2-Flash completed without writing output JSON.');
+    }
+
+    const parsed = JSON.parse(fs.readFileSync(outJson, 'utf-8')) as {
+      micSegments?: TranscriptSegment[];
+      systemSegments?: TranscriptSegment[];
+    };
+
+    const rawMic = parsed.micSegments || [];
+    const rawSys = parsed.systemSegments || [];
+
+    const micSegments = mic16k ? filterSilentSegments(mic16k, rawMic, 0.003) : rawMic;
+    const sysSegments = sys16k ? filterSilentSegments(sys16k, rawSys, 0.003) : rawSys;
+
+    emitProgress({
+      recordingId: recording.id,
+      status: 'merging',
+      detail: 'Aligning speakers (You & Them)…',
+    });
+
+    const merged = mergeDualStemTranscripts(micSegments, sysSegments);
+
+    return {
+      segments: merged,
+      provider: 'local-rumble',
+      language: settings.transcriptionLanguage,
+      modelLabel: 'Rumble-2-Flash (MLX)',
+      createdAt: Date.now(),
+    };
   }
 
   private async runLocalWhisperDualStem(

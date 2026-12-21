@@ -75,7 +75,8 @@ cp "$ROOT_DIR/package.json" "$APP_RES/package.json"
 ditto "$ROOT_DIR/dist" "$APP_RES/dist"
 ditto "$ROOT_DIR/dist-electron" "$APP_RES/dist-electron"
 cp "$ROOT_DIR/native/bin/oatmeal-helper" "$APP_BUNDLE/Contents/Resources/native/oatmeal-helper"
-chmod +x "$APP_BUNDLE/Contents/Resources/native/oatmeal-helper"
+cp "$ROOT_DIR/native/rumble_transcribe.py" "$APP_BUNDLE/Contents/Resources/native/rumble_transcribe.py"
+chmod +x "$APP_BUNDLE/Contents/Resources/native/oatmeal-helper" "$APP_BUNDLE/Contents/Resources/native/rumble_transcribe.py"
 
 SIGN_IDENTITY="${OATMEAL_SIGN_IDENTITY:-}"
 if [ -z "$SIGN_IDENTITY" ]; then

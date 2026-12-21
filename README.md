@@ -16,7 +16,8 @@ A calm, local-first macOS meeting recorder & transcriber inspired by Granola —
   - Produces a balanced full-meeting mix (`mixed.wav`) and multi-stem waveform peaks (`peaks.json`) in `~/Oatmeal/`.
 - **Speaker Recognition (`You` vs `Them`) & Hinglish Transcription:**
   - Transcribes `mic.wav` as **You** and `system.wav` as **Them**, filters out speaker-to-mic bleed duplicates when not using headphones, and merges into a clickable, audio-synced transcript.
-  - **Local Whisper (`large-v3-turbo`, Metal GPU):** 100% free, offline, and private via `whisper.cpp` (downloads the ~574 MB model once automatically on first transcription). Handles Hindi + English (`Hinglish`), English, or Hindi.
+  - **Rumble-2-Flash (MLX, default):** 0.5B Apache 2.0 model running natively on Apple Silicon Metal GPU (`~25–34×` realtime, ~624 MB RAM) with pause-based speech-turn chunking for accurate clickable timestamps and strong Hindi + English (`Hinglish`) code-switching.
+  - **Whisper Large v3 Turbo (`whisper.cpp`):** Local Metal GPU fallback selectable anytime in Settings.
   - **Sarvam AI (`saaras:v4`, `codemix` mode):** Optional cloud provider in Settings purpose-built for Indian Hinglish code-switching.
 
 ## Requirements

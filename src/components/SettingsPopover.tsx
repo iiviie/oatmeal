@@ -205,10 +205,17 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                   <div className="inline-segmented">
                     <button
                       type="button"
+                      className={`inline-seg-btn ${settings.transcriptionProvider === 'local-rumble' ? 'active' : ''}`}
+                      onClick={() => onUpdateSettings({ transcriptionProvider: 'local-rumble' })}
+                    >
+                      Rumble 2
+                    </button>
+                    <button
+                      type="button"
                       className={`inline-seg-btn ${settings.transcriptionProvider === 'local-whisper' ? 'active' : ''}`}
                       onClick={() => onUpdateSettings({ transcriptionProvider: 'local-whisper' })}
                     >
-                      Local Whisper
+                      Whisper
                     </button>
                     <button
                       type="button"
@@ -262,13 +269,17 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
               </div>
 
               <div className="sheet-footnote">
-                {settings.transcriptionProvider === 'local-whisper'
-                  ? localModel.whisperCliAvailable
-                    ? localModel.modelDownloaded
-                      ? 'Whisper Large v3 Turbo · Local on Metal GPU'
-                      : `Downloads Whisper Large v3 Turbo (~${localModel.modelSizeMB} MB) on first use`
-                    : 'Install whisper-cpp via Homebrew to enable local transcription'
-                  : 'Sarvam Saaras v4 · Built for Hindi + English code-mixing'}
+                {settings.transcriptionProvider === 'local-rumble'
+                  ? localModel.rumbleVenvReady && localModel.rumbleModelCached
+                    ? 'Rumble-2-Flash · 0.5B MLX on Metal GPU (3–6× faster, Hinglish)'
+                    : 'Rumble-2-Flash (~726 MB MLX) sets up automatically on first run'
+                  : settings.transcriptionProvider === 'local-whisper'
+                    ? localModel.whisperCliAvailable
+                      ? localModel.modelDownloaded
+                        ? 'Whisper Large v3 Turbo · Local on Metal GPU'
+                        : `Downloads Whisper Large v3 Turbo (~${localModel.modelSizeMB} MB) on first use`
+                      : 'Install whisper-cpp via Homebrew to enable Whisper'
+                    : 'Sarvam Saaras v4 · Built for Hindi + English code-mixing'}
               </div>
             </>
           )}

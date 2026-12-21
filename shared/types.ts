@@ -4,7 +4,7 @@ export type AudioTrackMode = 'all' | 'system' | 'mic';
 
 export type SpeakerRole = 'you' | 'them';
 
-export type TranscriptionProvider = 'local-whisper' | 'sarvam';
+export type TranscriptionProvider = 'local-rumble' | 'local-whisper' | 'sarvam';
 
 export type TranscriptionLanguage = 'hinglish' | 'en' | 'hi';
 
@@ -122,9 +122,12 @@ export interface AppSettings {
   transcriptionProvider: TranscriptionProvider;
   transcriptionLanguage: TranscriptionLanguage;
   sarvamApiKey: string;
+  rumbleDefaultApplied?: boolean;
 }
 
 export interface LocalModelStatus {
+  rumbleVenvReady: boolean;
+  rumbleModelCached: boolean;
   whisperCliAvailable: boolean;
   ffmpegAvailable: boolean;
   modelDownloaded: boolean;

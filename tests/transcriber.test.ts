@@ -196,4 +196,20 @@ describe('transcriber utilities', () => {
     expect(reloaded?.transcript?.segments[0].speaker).toBe('you');
     expect(reloaded?.transcript?.segments[1].speaker).toBe('them');
   });
+
+  it('migrates legacy local-whisper default settings cleanly to local-rumble', () => {
+    const userData = makeTempDir();
+    fs.writeFileSync(
+      path.join(userData, 'settings.json'),
+      JSON.stringify({ transcriptionProvider: 'local-whisper', transcriptionLanguage: 'hinglish' })
+    );
+    const storage = new LocalStorage(userData);
+    expect(storage.getSettings().transcriptionProvider).toBe('local-rumble');
+    expect(storage.getSettings().rumbleDefaultApplied).toBe(true);
+
+    // Explicit user switch back to local-whisper is respected afterwards
+    storage.updateSettings({ transcriptionProvider: 'local-whisper' });
+    const reloaded = new LocalStorage(userData);
+    expect(reloaded.getSettings().transcriptionProvider).toBe('local-whisper');
+  });
 });

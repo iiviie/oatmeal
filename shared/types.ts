@@ -252,4 +252,5 @@ export type ViewCommand =
   | 'text-smaller'
   | 'text-reset'
   | 'calendar'
+  | 'palette'
   | 'search';

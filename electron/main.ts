@@ -386,6 +386,7 @@ class OatmealApp {
           this.viewItem('Smaller Text', 'CmdOrCtrl+-', 'text-smaller'),
           this.viewItem('Default Text Size', 'CmdOrCtrl+0', 'text-reset'),
           { type: 'separator' },
+          this.viewItem('Go to…', 'CmdOrCtrl+K', 'palette'),
           this.viewItem('Search', 'CmdOrCtrl+F', 'search'),
           this.viewItem('Calendar', 'CmdOrCtrl+D', 'calendar'),
           { type: 'separator' },

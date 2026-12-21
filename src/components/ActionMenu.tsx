@@ -38,7 +38,14 @@ export const ActionMenu: React.FC<ActionMenuProps> = ({
 
   return (
     <>
-      <div className="popover-backdrop" onClick={onClose} />
+      <div
+        className="popover-backdrop"
+        onClick={onClose}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          onClose();
+        }}
+      />
       <div className={anchorClassName}>
         <div className="popover" role="menu" aria-label={label} onKeyDown={onKeyDown}>
           {items.map((item, i) => (

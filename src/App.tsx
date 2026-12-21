@@ -1,20 +1,26 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AudioLines,
+  CalendarDays,
   Check,
   Copy,
   Ellipsis,
   FolderOpen,
   PanelBottom,
   PanelLeft,
+  Headphones,
   Pencil,
   RefreshCw,
+  Settings,
+  Square,
   Trash2,
+  Users,
 } from 'lucide-react';
 import { AppSettings, AppStateSnapshot, RecordingRecord, ViewCommand } from '@shared/types';
 import { speakerLabel } from '@shared/speakers';
 import { ActionMenu, type ActionMenuItem } from './components/ActionMenu';
 import { AudioPlayerCard } from './components/AudioPlayerCard';
+import { CommandPalette, type PaletteCommand } from './components/CommandPalette';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { useDayFilter } from './components/Calendar';
 import { LiveRecordingView } from './components/LiveRecordingView';
@@ -39,6 +45,7 @@ const VIEW_KEYS: Record<string, ViewCommand> = {
   '\\': 'toggle-sidebar',
   j: 'toggle-player',
   d: 'calendar',
+  k: 'palette',
   '=': 'text-bigger',
   '+': 'text-bigger',
   '-': 'text-smaller',
@@ -52,6 +59,7 @@ export const App: React.FC = () => {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
   const [playbackTimeSec, setPlaybackTimeSec] = useState(0);
   const [detailTab, setDetailTab] = useState<'notes' | 'transcript'>('notes');
@@ -62,6 +70,11 @@ export const App: React.FC = () => {
     nonce: number;
     autoplay?: boolean;
   } | null>(null);
+
+  // Where a search result landed, to scroll it into view once.
+  const [landing, setLanding] = useState<{ sec: number } | null>(null);
+  // What to do once a meeting that is being opened is on screen.
+  const afterOpenRef = useRef<{ id: string; run: () => void } | null>(null);
 
   const [query, setQuery] = useState('');
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -207,6 +220,9 @@ export const App: React.FC = () => {
     if (selectedRecording) {
       setDetailTab(selectedRecording.notes?.markdown?.trim() ? 'notes' : 'transcript');
     }
+    const after = afterOpenRef.current;
+    afterOpenRef.current = null;
+    if (after && after.id === selectedRecording?.id) after.run();
   }, [selectedRecording?.id]);
 
   useEffect(() => {
@@ -216,6 +232,26 @@ export const App: React.FC = () => {
   }, [selectedRecording?.title]);
 
   useEffect(() => setCopiedContent(false), [detailTab]);
+
+  /** Opens a meeting, then runs `after`; changing meetings resets everything set before that. */
+  const openRecording = (id: string, after: () => void) => {
+    if (selectedRecording?.id === id) {
+      after();
+    } else {
+      afterOpenRef.current = { id, run: after };
+      selectRecording(id);
+    }
+  };
+
+  useEffect(() => {
+    if (!landing) return;
+    const segment = selectedRecording?.transcript?.segments.find((s) => s.startSec === landing.sec);
+    if (segment) {
+      document
+        .querySelector(`[data-segment-id="${CSS.escape(segment.id)}"]`)
+        ?.scrollIntoView({ block: 'center' });
+    }
+  }, [landing]);
 
   const visibleRecordings = useMemo(
     () => filterRecordings(recordings, query),
@@ -313,6 +349,9 @@ export const App: React.FC = () => {
             setCalendarOpen(true);
           } else setCalendarOpen((v) => !v);
           return;
+        case 'palette':
+          setMenuOpen(false);
+          return setPaletteOpen(true);
         case 'search':
           updateLayout({ sidebarHidden: false });
           // The field cannot take focus until the sidebar is back
@@ -535,6 +574,93 @@ export const App: React.FC = () => {
     };
   })();
 
+  const paletteCommands: PaletteCommand[] = [
+    ...(activeRecording
+      ? [
+          {
+            id: 'stop',
+            label: 'Stop recording',
+            shortcut: '⌘R',
+            icon: Square,
+            keywords: 'end finish',
+            run: () => void handleToggleRecord(),
+          },
+        ]
+      : [
+          {
+            id: 'record-call',
+            label: 'Record a call',
+            shortcut: '⌘R',
+            icon: Headphones,
+            keywords: 'start new meeting',
+            run: () => void handleToggleRecord(),
+          },
+          ...(canRecordRoom
+            ? [
+                {
+                  id: 'record-room',
+                  label: 'Record in person',
+                  icon: Users,
+                  keywords: 'start new meeting room',
+                  run: () => void handleToggleRecord(true),
+                },
+              ]
+            : []),
+        ]),
+    ...(detail?.canCopy
+      ? [
+          {
+            id: 'copy',
+            label: `Copy ${detailTab}`,
+            icon: Copy,
+            run: () => void attempt(detail.copy(), 'Could not copy.'),
+          },
+        ]
+      : []),
+    // Transcribe, Write notes again and Show in Finder, as in the meeting's own menu.
+    ...(detail?.menu ?? [])
+      .filter((item) => !item.danger)
+      .map((item) => ({
+        id: item.label,
+        label: item.label,
+        shortcut: item.hint?.startsWith('⌘') ? item.hint : undefined,
+        icon: item.icon,
+        run: item.run,
+      })),
+    {
+      id: 'sidebar',
+      label: layout.sidebarHidden ? 'Show sidebar' : 'Hide sidebar',
+      shortcut: '⌘\\',
+      icon: PanelLeft,
+      keywords: 'toggle layout focus',
+      run: () => runCommand('toggle-sidebar'),
+    },
+    {
+      id: 'player',
+      label: layout.playerHidden ? 'Show player' : 'Hide player',
+      shortcut: '⌘J',
+      icon: PanelBottom,
+      keywords: 'toggle layout audio bottom',
+      run: () => runCommand('toggle-player'),
+    },
+    {
+      id: 'calendar',
+      label: 'Calendar',
+      shortcut: '⌘D',
+      icon: CalendarDays,
+      keywords: 'date day go to',
+      run: () => runCommand('calendar'),
+    },
+    {
+      id: 'settings',
+      label: 'Settings',
+      shortcut: '⌘,',
+      icon: Settings,
+      keywords: 'preferences options',
+      run: () => setSettingsOpen(true),
+    },
+  ];
+
   return (
     <div
       className={`app-shell ${layout.sidebarHidden ? 'sidebar-hidden' : ''}`}
@@ -575,6 +701,19 @@ export const App: React.FC = () => {
             onReset={() => updateLayout({ sidebarWidth: SIDEBAR.reset })}
           />
         }
+        onRename={(id, title) => {
+          const trimmed = title.trim() || 'Untitled meeting';
+          if (trimmed === recordings.find((r) => r.id === id)?.title) return;
+          void attempt(
+            window.oatmeal.renameRecording(id, trimmed),
+            'Could not rename this recording.'
+          );
+        }}
+        onReveal={(id) => {
+          const folder = recordings.find((r) => r.id === id)?.folderPath;
+          if (folder) void attempt(window.oatmeal.revealInFinder(folder), 'Could not open Finder.');
+        }}
+        onDelete={(id) => openRecording(id, () => setConfirmDeleteOpen(true))}
         recordings={visibleRecordings}
         days={days}
         query={query}
@@ -934,6 +1073,22 @@ export const App: React.FC = () => {
           </div>
         )}
       </main>
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        recordings={recordings}
+        commands={paletteCommands}
+        onOpenRecording={(id, atSec) =>
+          openRecording(id, () => {
+            if (atSec === undefined) return;
+            setEditingNotes(false);
+            setDetailTab('transcript');
+            setSeekCommand({ sec: atSec, nonce: Date.now() });
+            setLanding({ sec: atSec });
+          })
+        }
+      />
 
       <SettingsPopover
         transcriptionSetup={state.transcriptionSetup}

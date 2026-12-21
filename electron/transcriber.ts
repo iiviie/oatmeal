@@ -602,8 +602,14 @@ export class TranscriberService {
   }
 
   /** An interrupted install leaves `python` behind without the packages, so check both. */
+  /** Exists only while packages are being installed, so an interrupted install is never taken as ready. */
+  private getInstallMarkerPath(): string {
+    return path.join(this.rumbleVenvDir, '.installing');
+  }
+
   private isRumbleVenvReady(): boolean {
     if (!fs.existsSync(this.getRumblePythonPath())) return false;
+    if (fs.existsSync(this.getInstallMarkerPath())) return false;
     try {
       const lib = path.join(this.rumbleVenvDir, 'lib');
       return fs.readdirSync(lib).some((dir) => {
@@ -769,6 +775,7 @@ export class TranscriberService {
       progressPct: 30,
       detail: 'Installing transcription software…',
     });
+    fs.writeFileSync(this.getInstallMarkerPath(), '');
     await runTool(
       'Setup',
       uv,
@@ -777,6 +784,7 @@ export class TranscriberService {
       1800000,
       env
     );
+    fs.rmSync(this.getInstallMarkerPath(), { force: true });
     if (!this.isRumbleVenvReady()) {
       throw new Error('Setup finished but some transcription software is missing. Try again.');
     }

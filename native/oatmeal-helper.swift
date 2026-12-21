@@ -20,7 +20,7 @@ func emitJSON(_ dict: [String: Any]) {
 }
 
 func logError(_ message: String) {
-    FileHandle.standardError.write(Data((message + "\n").utf8))
+    fputs(message + "\n", stderr)
 }
 
 // MARK: - CoreAudio Property Helpers
@@ -214,6 +214,18 @@ func getDefaultOutputDeviceUID() -> String? {
     return unmanaged.takeRetainedValue() as String
 }
 
+func getDefaultInputDeviceID() -> AudioDeviceID {
+    var address = AudioObjectPropertyAddress(
+        mSelector: kAudioHardwarePropertyDefaultInputDevice,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain
+    )
+    var deviceID: AudioDeviceID = kAudioObjectUnknown
+    var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+    let status = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &deviceID)
+    return status == noErr ? deviceID : kAudioObjectUnknown
+}
+
 func getDefaultInputDeviceName() -> String {
     var address = AudioObjectPropertyAddress(
         mSelector: kAudioHardwarePropertyDefaultInputDevice,
@@ -351,6 +363,8 @@ func runWatch() {
     let timer = DispatchSource.makeTimerSource(queue: queue)
     timer.schedule(deadline: .now(), repeating: .milliseconds(1500))
     timer.setEventHandler {
+        // Reparented to launchd: Oatmeal is gone, so don't linger as an orphan
+        if getppid() == 1 { exit(0) }
         emitSnapshot()
     }
     timer.resume()
@@ -413,6 +427,111 @@ func runPermissions(requestMic: Bool, requestSystem: Bool) {
 
 // MARK: - Dual-Stem Audio Recorder
 
+/// AVAudioFile only fills in the WAV sizes on close, so a crash or kill would leave a file that reads as empty.
+func updateWavHeaderSizes(url: URL) {
+    let fd = open(url.path, O_RDWR)
+    guard fd >= 0 else { return }
+    defer { close(fd) }
+    let fileSize = Int64(lseek(fd, 0, SEEK_END))
+
+    func readBytes(at offset: Int64, count: Int) -> [UInt8]? {
+        var bytes = [UInt8](repeating: 0, count: count)
+        return pread(fd, &bytes, count, off_t(offset)) == count ? bytes : nil
+    }
+    func writeSize(_ value: Int64, at offset: Int64) {
+        var le = UInt32(clamping: value).littleEndian
+        _ = pwrite(fd, &le, 4, off_t(offset))
+    }
+
+    guard let riff = readBytes(at: 0, count: 12),
+          Array(riff[0..<4]) == Array("RIFF".utf8), Array(riff[8..<12]) == Array("WAVE".utf8) else { return }
+    var offset: Int64 = 12
+    while let chunk = readBytes(at: offset, count: 8) {
+        if Array(chunk[0..<4]) == Array("data".utf8) {
+            writeSize(fileSize - offset - 8, at: offset + 4)
+            writeSize(fileSize - 8, at: 4)
+            return
+        }
+        let size = Int64(chunk[4]) | Int64(chunk[5]) << 8 | Int64(chunk[6]) << 16 | Int64(chunk[7]) << 24
+        offset += 8 + size + (size & 1)
+    }
+}
+
+/// Appends one stem to disk on its own queue, padding gaps with silence so both stems share a timeline.
+final class StemWriter: @unchecked Sendable {
+    private let name: String
+    private let queue: DispatchQueue
+    private let originNs: UInt64
+    private var file: AVAudioFile?
+    private var framesWritten: Int64 = 0
+    private var realignNext = true
+    private var reportedFailure = false
+    private var framesAtLastHeader: Int64 = 0
+
+    init(name: String, file: AVAudioFile, originNs: UInt64) {
+        self.name = name
+        self.file = file
+        self.originNs = originNs
+        self.queue = DispatchQueue(label: "com.oatmeal.\(name).write", qos: .userInitiated)
+    }
+
+    func append(_ buffer: AVAudioPCMBuffer) {
+        let now = DispatchTime.now().uptimeNanoseconds
+        queue.async {
+            guard let file = self.file else { return }
+            let rate = file.processingFormat.sampleRate
+            let elapsed = Double(now - min(now, self.originNs)) / 1_000_000_000
+            let gap = Int64(elapsed * rate) - Int64(buffer.frameLength) - self.framesWritten
+            // Tight after a (re)start, loose while running so callback jitter never inserts silence
+            let tolerance = Int64(rate * (self.realignNext ? 0.02 : 0.5))
+            self.realignNext = false
+            do {
+                if gap > tolerance { try self.writeSilence(frames: gap, to: file) }
+                try file.write(from: buffer)
+                self.framesWritten += Int64(buffer.frameLength)
+                if Double(self.framesWritten - self.framesAtLastHeader) >= rate * 2 {
+                    self.framesAtLastHeader = self.framesWritten
+                    updateWavHeaderSizes(url: file.url)
+                }
+            } catch {
+                if !self.reportedFailure {
+                    self.reportedFailure = true
+                    emitJSON([
+                        "type": "warning",
+                        "code": "\(self.name)_write_error",
+                        "message": "Could not save \(self.name) audio: \(error.localizedDescription)"
+                    ])
+                }
+            }
+        }
+    }
+
+    func markRestarted() {
+        queue.async { self.realignNext = true }
+    }
+
+    /// Writes everything still queued, then closes the file so its WAV header is final.
+    func finish() {
+        queue.sync { self.file = nil }
+    }
+
+    private func writeSilence(frames: Int64, to file: AVAudioFile) throws {
+        guard let silence = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 16384) else { return }
+        for buf in UnsafeMutableAudioBufferListPointer(silence.mutableAudioBufferList) {
+            if let data = buf.mData {
+                memset(data, 0, Int(silence.frameCapacity) * MemoryLayout<Float>.size)
+            }
+        }
+        var left = frames
+        while left > 0 {
+            silence.frameLength = AVAudioFrameCount(min(left, Int64(silence.frameCapacity)))
+            try file.write(from: silence)
+            framesWritten += Int64(silence.frameLength)
+            left -= Int64(silence.frameLength)
+        }
+    }
+}
+
 final class DualStemRecorder: @unchecked Sendable {
     let outDir: URL
     let sampleRate: Double = 48000.0
@@ -420,15 +539,13 @@ final class DualStemRecorder: @unchecked Sendable {
     private var tapID: AudioObjectID = kAudioObjectUnknown
     private var aggregateDeviceID: AudioObjectID = kAudioObjectUnknown
     private var ioProcID: AudioDeviceIOProcID? = nil
-    private var systemFile: AVAudioFile? = nil
-    private var systemConverter: AVAudioConverter? = nil
-    private var systemInputFormat: AVAudioFormat? = nil
-    private var systemOutputFormat: AVAudioFormat? = nil
+    private var systemWriter: StemWriter? = nil
+    private var tapSampleRate: Double = 0
+    private var outputUID: String? = nil
 
     private var micEngine: AVAudioEngine? = nil
-    private var micFile: AVAudioFile? = nil
-    private var micConverter: AVAudioConverter? = nil
-    private var micOutputFormat: AVAudioFormat? = nil
+    private var micWriter: StemWriter? = nil
+    private var micDeviceID: AudioDeviceID = kAudioObjectUnknown
 
     private let stateLock = NSLock()
     private var currentMicRMS: Float = 0
@@ -439,8 +556,14 @@ final class DualStemRecorder: @unchecked Sendable {
     private var startTime = Date()
     private var levelTimer: DispatchSourceTimer? = nil
 
-    private let systemWriteQueue = DispatchQueue(label: "com.oatmeal.system.write", qos: .userInitiated)
-    private let micWriteQueue = DispatchQueue(label: "com.oatmeal.mic.write", qos: .userInitiated)
+    // Serializes capture start, device-change restarts and teardown
+    private let controlQueue = DispatchQueue(label: "com.oatmeal.record.control", qos: .userInitiated)
+    private var healthTimer: DispatchSourceTimer? = nil
+    private var originNs: UInt64 = 0
+    private var micLastFrames: Int64 = 0
+    private var micLastProgress = DispatchTime.now()
+    private var micLastAttempt = DispatchTime.now()
+    private var systemLastAttempt = DispatchTime.now()
 
     init(outDir: URL) {
         self.outDir = outDir
@@ -455,8 +578,8 @@ final class DualStemRecorder: @unchecked Sendable {
         }
 
         startTime = Date()
-        let sysOk = startSystemAudioCapture()
-        let micOk = startMicrophoneCapture()
+        originNs = DispatchTime.now().uptimeNanoseconds
+        let (sysOk, micOk) = controlQueue.sync { (startSystemAudioCapture(), startMicrophoneCapture()) }
 
         if !micOk && !sysOk {
             emitJSON(["type": "error", "message": "Could not start either Microphone or System Audio capture."])
@@ -497,13 +620,81 @@ final class DualStemRecorder: @unchecked Sendable {
         }
         timer.resume()
         self.levelTimer = timer
+
+        let health = DispatchSource.makeTimerSource(queue: controlQueue)
+        health.schedule(deadline: .now() + 1, repeating: 1)
+        health.setEventHandler { [weak self] in
+            self?.recoverFromDeviceChanges(mic: micOk, system: sysOk)
+        }
+        health.resume()
+        self.healthTimer = health
         return true
     }
 
-    private func startMicrophoneCapture() -> Bool {
+    /// Connecting or removing headphones stops the engine or orphans the tap's clock device; rebuild
+    /// whichever side broke and keep appending to the same file.
+    private func recoverFromDeviceChanges(mic: Bool, system: Bool) {
+        let now = DispatchTime.now()
+
+        // Restarting while the permission prompt is still open would only ask again
+        if mic && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized {
+            stateLock.lock()
+            let frames = micSamplesWritten
+            stateLock.unlock()
+            if frames != micLastFrames {
+                micLastFrames = frames
+                micLastProgress = now
+            }
+            let broken = micEngine?.isRunning != true
+                || getDefaultInputDeviceID() != micDeviceID
+                || now > micLastProgress + 4
+            if broken && now > micLastAttempt + 2 {
+                micLastAttempt = now
+                micLastProgress = now
+                stopMicrophone()
+                _ = startMicrophoneCapture(quiet: true)
+            }
+        }
+
+        if system {
+            let broken = ioProcID == nil
+                || getDefaultOutputDeviceUID() != outputUID
+                || currentTapSampleRate() != tapSampleRate
+            if broken && now > systemLastAttempt + 2 {
+                systemLastAttempt = now
+                cleanupSystemAudio()
+                _ = startSystemAudioCapture(quiet: true)
+            }
+        }
+    }
+
+    private func currentTapSampleRate() -> Double {
+        readTapFormat(tapID)?.mSampleRate ?? 0
+    }
+
+    private func readTapFormat(_ id: AudioObjectID) -> AudioStreamBasicDescription? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioTapPropertyFormat,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var asbd = AudioStreamBasicDescription()
+        var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        guard AudioObjectGetPropertyData(id, &address, 0, nil, &size, &asbd) == noErr else { return nil }
+        return asbd
+    }
+
+    private func stopMicrophone() {
+        guard let engine = micEngine else { return }
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+        micEngine = nil
+    }
+
+    private func startMicrophoneCapture(quiet: Bool = false) -> Bool {
         let auth = AVCaptureDevice.authorizationStatus(for: .audio)
         if auth == .denied || auth == .restricted {
-            emitJSON(["type": "warning", "code": "mic_denied", "message": "Microphone permission denied"])
+            if !quiet { emitJSON(["type": "warning", "code": "mic_denied", "message": "Microphone permission denied"]) }
             return false
         }
 
@@ -511,7 +702,7 @@ final class DualStemRecorder: @unchecked Sendable {
         let inputNode = engine.inputNode
         let hwFormat = inputNode.outputFormat(forBus: 0)
         guard hwFormat.sampleRate > 0 && hwFormat.channelCount > 0 else {
-            emitJSON(["type": "warning", "code": "mic_unavailable", "message": "No active microphone input format"])
+            if !quiet { emitJSON(["type": "warning", "code": "mic_unavailable", "message": "No active microphone input format"]) }
             return false
         }
 
@@ -528,20 +719,27 @@ final class DualStemRecorder: @unchecked Sendable {
             AVLinearPCMIsBigEndianKey: false
         ]
 
-        let micURL = outDir.appendingPathComponent("mic.wav")
-        do {
-            self.micFile = try AVAudioFile(forWriting: micURL, settings: fileSettings, commonFormat: .pcmFormatFloat32, interleaved: false)
-        } catch {
-            emitJSON(["type": "warning", "code": "mic_file_error", "message": error.localizedDescription])
-            return false
+        if micWriter == nil {
+            do {
+                let file = try AVAudioFile(forWriting: outDir.appendingPathComponent("mic.wav"), settings: fileSettings, commonFormat: .pcmFormatFloat32, interleaved: false)
+                micWriter = StemWriter(name: "mic", file: file, originNs: originNs)
+            } catch {
+                if !quiet { emitJSON(["type": "warning", "code": "mic_file_error", "message": error.localizedDescription]) }
+                return false
+            }
         }
+        micWriter?.markRestarted()
+        let writer = micWriter
+        micDeviceID = getDefaultInputDeviceID()
 
-        self.micOutputFormat = outFormat
-        self.micConverter = AVAudioConverter(from: hwFormat, to: outFormat)
-
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: hwFormat) { [weak self] buffer, _ in
-            guard let self = self else { return }
-            self.handleMicBuffer(buffer)
+        // A nil tap format can't mismatch the hardware mid device change (a mismatch raises and kills the process)
+        var converter: AVAudioConverter? = nil
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
+            if converter?.inputFormat != buffer.format {
+                converter = AVAudioConverter(from: buffer.format, to: outFormat)
+            }
+            guard let self = self, let converter = converter, let writer = writer else { return }
+            self.handleMicBuffer(buffer, converter: converter, outFormat: outFormat, writer: writer)
         }
 
         do {
@@ -550,13 +748,12 @@ final class DualStemRecorder: @unchecked Sendable {
             self.micEngine = engine
             return true
         } catch {
-            emitJSON(["type": "warning", "code": "mic_start_error", "message": error.localizedDescription])
+            if !quiet { emitJSON(["type": "warning", "code": "mic_start_error", "message": error.localizedDescription]) }
             return false
         }
     }
 
-    private func handleMicBuffer(_ buffer: AVAudioPCMBuffer) {
-        guard let converter = self.micConverter, let outFormat = self.micOutputFormat else { return }
+    private func handleMicBuffer(_ buffer: AVAudioPCMBuffer, converter: AVAudioConverter, outFormat: AVAudioFormat, writer: StemWriter) {
         let ratio = outFormat.sampleRate / buffer.format.sampleRate
         let outCapacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
         guard let outBuffer = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: outCapacity) else { return }
@@ -581,13 +778,10 @@ final class DualStemRecorder: @unchecked Sendable {
         micSamplesWritten += Int64(outBuffer.frameLength)
         stateLock.unlock()
 
-        micWriteQueue.async { [weak self] in
-            guard let self = self, !self.isStopping else { return }
-            try? self.micFile?.write(from: outBuffer)
-        }
+        writer.append(outBuffer)
     }
 
-    private func startSystemAudioCapture() -> Bool {
+    private func startSystemAudioCapture(quiet: Bool = false) -> Bool {
         var excludeList: [AudioObjectID] = []
         if let selfObjID = getAudioObjectIDForPID(getpid()) {
             excludeList.append(selfObjID)
@@ -605,39 +799,28 @@ final class DualStemRecorder: @unchecked Sendable {
         var createdTapID: AudioObjectID = kAudioObjectUnknown
         let tapStatus = AudioHardwareCreateProcessTap(tapDesc, &createdTapID)
         guard tapStatus == noErr && createdTapID != kAudioObjectUnknown else {
-            emitJSON([
+            if !quiet { emitJSON([
                 "type": "warning",
                 "code": "system_tap_failed",
                 "message": "CoreAudio Process Tap failed (OSStatus \(tapStatus)). Grant System Audio Recording permission in System Settings."
-            ])
+            ]) }
             return false
         }
         self.tapID = createdTapID
 
-        // Read tap format
-        var formatAddr = AudioObjectPropertyAddress(
-            mSelector: kAudioTapPropertyFormat,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var tapASBD = AudioStreamBasicDescription()
-        var asbdSize = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-        let fmtStatus = AudioObjectGetPropertyData(createdTapID, &formatAddr, 0, nil, &asbdSize, &tapASBD)
-        guard fmtStatus == noErr, tapASBD.mSampleRate > 0 else {
-            emitJSON(["type": "warning", "code": "system_format_failed", "message": "Could not read tap stream format (\(fmtStatus))"])
+        guard var tapASBD = readTapFormat(createdTapID), tapASBD.mSampleRate > 0 else {
+            if !quiet { emitJSON(["type": "warning", "code": "system_format_failed", "message": "Could not read tap stream format"]) }
             cleanupSystemAudio()
             return false
         }
+        self.tapSampleRate = tapASBD.mSampleRate
 
         guard let inFormat = AVAudioFormat(streamDescription: &tapASBD),
-              let outFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 2, interleaved: false) else {
+              let outFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 2, interleaved: false),
+              let converter = AVAudioConverter(from: inFormat, to: outFormat) else {
             cleanupSystemAudio()
             return false
         }
-        self.systemInputFormat = inFormat
-        self.systemOutputFormat = outFormat
-        self.systemConverter = AVAudioConverter(from: inFormat, to: outFormat)
-
         let fileSettings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
             AVSampleRateKey: sampleRate,
@@ -646,14 +829,18 @@ final class DualStemRecorder: @unchecked Sendable {
             AVLinearPCMIsFloatKey: false,
             AVLinearPCMIsBigEndianKey: false
         ]
-        let sysURL = outDir.appendingPathComponent("system.wav")
-        do {
-            self.systemFile = try AVAudioFile(forWriting: sysURL, settings: fileSettings, commonFormat: .pcmFormatFloat32, interleaved: false)
-        } catch {
-            emitJSON(["type": "warning", "code": "system_file_error", "message": error.localizedDescription])
-            cleanupSystemAudio()
-            return false
+        if systemWriter == nil {
+            do {
+                let file = try AVAudioFile(forWriting: outDir.appendingPathComponent("system.wav"), settings: fileSettings, commonFormat: .pcmFormatFloat32, interleaved: false)
+                systemWriter = StemWriter(name: "system", file: file, originNs: originNs)
+            } catch {
+                if !quiet { emitJSON(["type": "warning", "code": "system_file_error", "message": error.localizedDescription]) }
+                cleanupSystemAudio()
+                return false
+            }
         }
+        systemWriter?.markRestarted()
+        let writer = systemWriter
 
         // Create private CoreAudio Aggregate Device wrapping the tap + default output clock
         let aggUID = "com.oatmeal.aggregate.\(UUID().uuidString)"
@@ -670,7 +857,8 @@ final class DualStemRecorder: @unchecked Sendable {
                 ]
             ]
         ]
-        if let outputUID = getDefaultOutputDeviceUID() {
+        self.outputUID = getDefaultOutputDeviceUID()
+        if let outputUID = self.outputUID {
             aggDesc[kAudioAggregateDeviceMainSubDeviceKey as String] = outputUID
             aggDesc[kAudioAggregateDeviceClockDeviceKey as String] = outputUID
             aggDesc[kAudioAggregateDeviceSubDeviceListKey as String] = [
@@ -681,7 +869,7 @@ final class DualStemRecorder: @unchecked Sendable {
         var aggID: AudioObjectID = kAudioObjectUnknown
         let aggStatus = AudioHardwareCreateAggregateDevice(aggDesc as CFDictionary, &aggID)
         guard aggStatus == noErr && aggID != kAudioObjectUnknown else {
-            emitJSON(["type": "warning", "code": "aggregate_failed", "message": "Failed to create CoreAudio aggregate device (\(aggStatus))"])
+            if !quiet { emitJSON(["type": "warning", "code": "aggregate_failed", "message": "Failed to create CoreAudio aggregate device (\(aggStatus))"]) }
             cleanupSystemAudio()
             return false
         }
@@ -690,11 +878,11 @@ final class DualStemRecorder: @unchecked Sendable {
         let ioQueue = DispatchQueue(label: "com.oatmeal.tap.io", qos: .userInteractive)
         var procID: AudioDeviceIOProcID? = nil
         let procStatus = AudioDeviceCreateIOProcIDWithBlock(&procID, aggID, ioQueue) { [weak self] _, inInputData, _, _, _ in
-            guard let self = self else { return }
-            self.handleSystemAudioBuffer(inInputData)
+            guard let self = self, let writer = writer else { return }
+            self.handleSystemAudioBuffer(inInputData, inFormat: inFormat, outFormat: outFormat, converter: converter, writer: writer)
         }
         guard procStatus == noErr, let validProcID = procID else {
-            emitJSON(["type": "warning", "code": "ioproc_failed", "message": "Failed to create CoreAudio IOProc (\(procStatus))"])
+            if !quiet { emitJSON(["type": "warning", "code": "ioproc_failed", "message": "Failed to create CoreAudio IOProc (\(procStatus))"]) }
             cleanupSystemAudio()
             return false
         }
@@ -702,7 +890,7 @@ final class DualStemRecorder: @unchecked Sendable {
 
         let startStatus = AudioDeviceStart(aggID, validProcID)
         guard startStatus == noErr else {
-            emitJSON(["type": "warning", "code": "device_start_failed", "message": "Failed to start CoreAudio tap device (\(startStatus))"])
+            if !quiet { emitJSON(["type": "warning", "code": "device_start_failed", "message": "Failed to start CoreAudio tap device (\(startStatus))"]) }
             cleanupSystemAudio()
             return false
         }
@@ -710,11 +898,13 @@ final class DualStemRecorder: @unchecked Sendable {
         return true
     }
 
-    private func handleSystemAudioBuffer(_ inputListPtr: UnsafePointer<AudioBufferList>) {
-        guard let inFormat = self.systemInputFormat,
-              let outFormat = self.systemOutputFormat,
-              let converter = self.systemConverter else { return }
-
+    private func handleSystemAudioBuffer(
+        _ inputListPtr: UnsafePointer<AudioBufferList>,
+        inFormat: AVAudioFormat,
+        outFormat: AVAudioFormat,
+        converter: AVAudioConverter,
+        writer: StemWriter
+    ) {
         let abl = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: inputListPtr))
         guard let firstBuf = abl.first, firstBuf.mData != nil, firstBuf.mDataByteSize > 0 else { return }
 
@@ -758,10 +948,7 @@ final class DualStemRecorder: @unchecked Sendable {
         systemSamplesWritten += Int64(outPCM.frameLength)
         stateLock.unlock()
 
-        systemWriteQueue.async { [weak self] in
-            guard let self = self, !self.isStopping else { return }
-            try? self.systemFile?.write(from: outPCM)
-        }
+        writer.append(outPCM)
     }
 
     private func computeRMS(buffer: AVAudioPCMBuffer) -> Float {
@@ -816,22 +1003,15 @@ final class DualStemRecorder: @unchecked Sendable {
         levelTimer?.cancel()
         levelTimer = nil
 
-        // Stop mic
-        if let engine = micEngine {
-            engine.inputNode.removeTap(onBus: 0)
-            engine.stop()
-            micEngine = nil
+        controlQueue.sync {
+            healthTimer?.cancel()
+            healthTimer = nil
+            stopMicrophone()
+            cleanupSystemAudio()
         }
 
-        // Stop system audio tap
-        cleanupSystemAudio()
-
-        // Flush pending write queues
-        systemWriteQueue.sync {}
-        micWriteQueue.sync {}
-
-        self.systemFile = nil
-        self.micFile = nil
+        systemWriter?.finish()
+        micWriter?.finish()
 
         let durationSec = Date().timeIntervalSince(startTime)
         let mixResult = mixAndGeneratePeaks(outDir: outDir, fallbackDuration: durationSec)
@@ -1021,36 +1201,39 @@ func mixAndGeneratePeaks(outDir: URL, fallbackDuration: Double) -> MixResult {
 
 func runRecord(outDirPath: String) {
     let recorder = DualStemRecorder(outDir: URL(fileURLWithPath: outDirPath))
-    guard recorder.start() else {
-        exit(1)
-    }
-
-    // Handle SIGTERM / SIGINT cleanly
+    // A dead parent breaks stdout; without this the next level update kills us before the WAVs are finalized
+    signal(SIGPIPE, SIG_IGN)
     signal(SIGTERM, SIG_IGN)
     signal(SIGINT, SIG_IGN)
 
+    // Serial, so a second stop request waits for the first to finish instead of exiting mid-mix
+    let stopQueue = DispatchQueue(label: "com.oatmeal.record.stop", qos: .userInitiated)
     let stopAndExit = {
         recorder.stopAndFinalize()
         exit(0)
     }
 
-    let termSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: DispatchQueue.global())
+    let termSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: stopQueue)
     termSource.setEventHandler(handler: stopAndExit)
     termSource.resume()
 
-    let intSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: DispatchQueue.global())
+    let intSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: stopQueue)
     intSource.setEventHandler(handler: stopAndExit)
     intSource.resume()
+
+    guard stopQueue.sync(execute: { recorder.start() }) else {
+        exit(1)
+    }
 
     // Also listen for "stop\n" on stdin so Electron can trigger graceful finalization cross-platform style
     DispatchQueue.global().async {
         while let line = readLine() {
             if line.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "stop" {
-                stopAndExit()
+                stopQueue.sync(execute: stopAndExit)
             }
         }
         // stdin EOF (parent closed pipe)
-        stopAndExit()
+        stopQueue.sync(execute: stopAndExit)
     }
 
     dispatchMain()

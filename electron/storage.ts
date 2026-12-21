@@ -183,13 +183,19 @@ export class LocalStorage {
     fs.mkdirSync(userDataDir, { recursive: true });
     this.settingsPath = path.join(userDataDir, 'settings.json');
     this.settings = this.loadSettings();
-    try {
-      fs.mkdirSync(this.settings.recordingsDir, { recursive: true });
-    } catch (err) {
-      console.error('Recordings folder unavailable, using the default:', err);
-      this.unavailableDir = this.settings.recordingsDir;
-      this.settings.recordingsDir = getDefaultRecordingsDir();
-      fs.mkdirSync(this.settings.recordingsDir, { recursive: true });
+    const chosen = this.settings.recordingsDir;
+    // The last one always works, even when macOS denies access to Documents
+    const candidates = [chosen, getDefaultRecordingsDir(), path.join(userDataDir, 'Recordings')];
+    for (const dir of candidates) {
+      try {
+        fs.mkdirSync(dir, { recursive: true });
+        fs.readdirSync(dir);
+        this.settings.recordingsDir = dir;
+        break;
+      } catch (err) {
+        console.error('Recordings folder unavailable, using the default:', err);
+        this.unavailableDir = chosen;
+      }
     }
     // Someone who already has recordings has used Oatmeal before, even without saved settings
     if (!fs.existsSync(this.settingsPath) && this.hasRecordings()) {
@@ -258,6 +264,11 @@ export class LocalStorage {
       defaults.setupCompleted = true;
     }
     return defaults;
+  }
+
+  /** The chosen recordings folder, when it can't be used and another one stands in. */
+  public getUnavailableDir(): string | null {
+    return this.unavailableDir;
   }
 
   public getSettings(): AppSettings {

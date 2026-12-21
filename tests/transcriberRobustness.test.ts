@@ -116,7 +116,7 @@ describe('Sarvam requests', () => {
 it('splits a chunk at pauses, and keeps it whole when the timed words do not match', () => {
   const timing = { words: ['hello', 'team', 'bye'], start_time_seconds: [0, 0.5, 9], end_time_seconds: [0.4, 1, 9.5] };
   expect(splitAtPauses('Hello team, bye', timing, 25)).toEqual([
-    { startSec: 0, endSec: 1, text: 'hello team' },
+    { startSec: 0, endSec: 1, text: 'Hello team,' },
     { startSec: 9, endSec: 9.5, text: 'bye' },
   ]);
   expect(splitAtPauses('something else', timing, 25)).toEqual([
@@ -124,3 +124,41 @@ it('splits a chunk at pauses, and keeps it whole when the timed words do not mat
   ]);
   expect(splitAtPauses('hi', null, 25)).toEqual([{ startSec: 0, endSec: 25, text: 'hi' }]);
 });
+
+it.runIf(fs.existsSync('/opt/homebrew/bin/ffmpeg') || fs.existsSync('/usr/local/bin/ffmpeg'))(
+  'reports why the local model process failed',
+  async () => {
+    const venv = path.join(dir, 'rumble-venv');
+    const site = path.join(venv, 'lib', 'python3.12', 'site-packages');
+    fs.mkdirSync(path.join(venv, 'bin'), { recursive: true });
+    fs.mkdirSync(path.join(site, 'mlx_audio'), { recursive: true });
+    fs.writeFileSync(path.join(site, 'soundfile.py'), '');
+    fs.writeFileSync(path.join(venv, 'bin', 'python'), '#!/bin/sh\necho "out of memory" >&2\nexit 3\n', {
+      mode: 0o755,
+    });
+    const data = Buffer.alloc(16000 * 2);
+    for (let i = 0; i < data.length; i += 2) data.writeInt16LE(i % 8 ? 4000 : -4000, i);
+    const header = Buffer.alloc(44);
+    header.write('RIFF', 0);
+    header.writeUInt32LE(36 + data.length, 4);
+    header.write('WAVEfmt ', 8);
+    header.writeUInt32LE(16, 16);
+    header.writeUInt16LE(1, 20);
+    header.writeUInt16LE(1, 22);
+    header.writeUInt32LE(16000, 24);
+    header.writeUInt32LE(32000, 28);
+    header.writeUInt16LE(2, 32);
+    header.writeUInt16LE(16, 34);
+    header.write('data', 36);
+    header.writeUInt32LE(data.length, 40);
+    const mic = path.join(dir, 'mic.wav');
+    fs.writeFileSync(mic, Buffer.concat([header, data]));
+    await expect(
+      new TranscriberService(dir).transcribeRecording(
+        { id: 'r', files: { mic } } as RecordingRecord,
+        { transcriptionProvider: 'local-rumble', transcriptionLanguage: 'hinglish' } as AppSettings,
+        () => {}
+      )
+    ).rejects.toThrow(/exited \(3\): out of memory/);
+  }
+);

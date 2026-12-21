@@ -416,7 +416,10 @@ export function splitAtPauses(
   }
 
   const turns: { startSec: number; endSec: number; text: string }[] = [];
-  words.forEach((word, i) => {
+  // Prefer the transcript's own words: the timed ones can lack punctuation
+  const tokens = text.split(' ');
+  const source = tokens.length === words.length ? tokens : words;
+  source.forEach((word, i) => {
     const prev = turns[turns.length - 1];
     if (prev && starts[i] - prev.endSec <= pauseSec) {
       prev.text = `${prev.text} ${word}`;
@@ -425,7 +428,7 @@ export function splitAtPauses(
       turns.push({ startSec: starts[i], endSec: ends[i], text: word });
     }
   });
-  return turns;
+  return turns.length > 1 ? turns : [whole];
 }
 
 function resolveRumbleScriptPath(): string {

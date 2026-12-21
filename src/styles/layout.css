@@ -136,7 +136,7 @@
 }
 
 .player .waveform-wrap {
-  height: calc(var(--player-h, var(--bottom-h)) - 28px);
+  height: calc(var(--player-h, var(--bottom-h)) - 24px);
 }
 
 .player.collapsed {
@@ -179,31 +179,125 @@
   margin-left: auto;
 }
 
-/* ── Text size ───────────────────────────────────────────────── */
-.notes-article,
-.notes-textarea,
+/* ── Waveform: bars, then a thin lane of who is speaking ─────── */
+.waveform-bars {
+  height: calc(100% - 6px);
+}
+
+.wave-bar {
+  transition: background-color 120ms var(--ease);
+}
+
+.voice-lane {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 100%;
+  height: 2px;
+  border-radius: 1px;
+  overflow: hidden;
+  background: var(--fill-weak);
+}
+
+.wave-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1.5px;
+  margin-left: -0.75px;
+  border-radius: 1px;
+  background: var(--ink);
+  pointer-events: none;
+}
+
+.you { --voice: var(--voice-you); }
+.them { --voice: var(--voice-them); }
+.person-1 { --voice: var(--voice-1); }
+.person-2 { --voice: var(--voice-2); }
+.person-3 { --voice: var(--voice-3); }
+.person-4 { --voice: var(--voice-4); }
+.person-5 { --voice: var(--voice-5); }
+.person-6 { --voice: var(--voice-6); }
+.person-7 { --voice: var(--voice-7); }
+.person-8 { --voice: var(--voice-8); }
+
+.voice-lane rect {
+  fill: var(--voice, var(--ink-3));
+}
+
+.speaker-label {
+  color: var(--voice, var(--ink-3));
+}
+
+/* ── Page edge when a pane is hidden ─────────────────────────── */
+.detail-pane::before {
+  transition: bottom 200ms var(--ease);
+}
+
+[data-resizing] .detail-pane::before {
+  transition: none;
+}
+
+.sidebar-hidden .detail-pane {
+  padding-left: var(--sheet-gap);
+}
+
+.sidebar-hidden .detail-pane::before {
+  left: var(--sheet-gap);
+}
+
+/* ── Text size: the reading text follows --text ──────────────── */
 .transcript-turn {
-  font-size: var(--text, 14px);
+  font-size: var(--text);
   line-height: 1.6;
 }
 
-.notes-h2,
+.notes-article,
+.notes-textarea {
+  font-size: calc(var(--text) + 1px);
+  line-height: 1.625;
+}
+
+.notes-h2 {
+  font-size: calc(var(--text) + 4px);
+  line-height: 1.4;
+}
+
 .notes-h3 {
-  font-size: 1em;
-  line-height: 1.6;
+  font-size: calc(var(--text) + 1px);
+  line-height: 1.5;
 }
 
 .notes-bullet::before {
-  top: calc(0.8em - 2px);
+  top: calc(0.8125em - 2px);
 }
 
 .notes-checkbox {
-  top: calc(0.8em - 7px);
+  top: calc((var(--text) + 1px) * 0.8125 - 8px);
 }
 
 .speaker-label,
 .person-label,
 .turn-timestamp {
-  height: calc(var(--text, 14px) * 1.6);
-  line-height: calc(var(--text, 14px) * 1.6);
+  height: calc(var(--text) * 1.6);
+  line-height: calc(var(--text) * 1.6);
+}
+
+.stepper {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: -6px;
+}
+
+.stepper span {
+  min-width: 24px;
+  text-align: center;
+  color: var(--ink-2);
+}
+
+/* The list fades out above Settings instead of being cut through a word */
+.sidebar-list {
+  padding-bottom: 24px;
+  mask-image: linear-gradient(#000 calc(100% - 28px), transparent);
 }

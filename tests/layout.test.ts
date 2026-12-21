@@ -11,9 +11,10 @@ describe('remembered layout', () => {
     expect(
       parseLayout('{"sidebarWidth":9999,"playerHeight":"x","textSize":3,"sidebarHidden":1}')
     ).toEqual({ ...DEFAULT_LAYOUT, sidebarWidth: 420 });
-    expect(parseLayout('{"playerHidden":true,"textSize":16}')).toMatchObject({
+    expect(parseLayout('{"playerHidden":true,"textSize":16,"look":"pink"}')).toMatchObject({
       playerHidden: true,
       textSize: 16,
+      look: 'oat',
     });
   });
 
@@ -25,10 +26,10 @@ describe('remembered layout', () => {
   });
 
   it('steps the text size and returns to the default', () => {
-    expect(stepTextSize(14, 1)).toBe(15);
+    expect(stepTextSize(15, 1)).toBe(16);
     expect(stepTextSize(13, -1)).toBe(13);
     expect(stepTextSize(20, 1)).toBe(20);
-    expect(stepTextSize(18, 0)).toBe(14);
+    expect(stepTextSize(18, 0)).toBe(15);
   });
 });
 

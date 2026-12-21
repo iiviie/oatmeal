@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Pause, Play, RotateCcw, RotateCw } from 'lucide-react';
-import { AudioTrackMode, RecordingRecord } from '@shared/types';
+import { AudioTrackMode, RecordingRecord, TranscriptSegment } from '@shared/types';
 import { buildMediaUrl, formatClock } from '../utils/format';
 
 const SPEEDS = [1, 1.25, 1.5, 2] as const;
@@ -35,6 +35,66 @@ export function resamplePeaks(peaks: number[], targetCount: number): number[] {
   }
   return out;
 }
+
+/** Who speaks most under each waveform bar, as runs of [speaker, first bar, bars]. */
+export function voiceRuns(
+  segments: TranscriptSegment[],
+  duration: number,
+  bars: number
+): Array<[string, number, number]> {
+  if (!(duration > 0) || bars < 1) return [];
+  const talk: Array<Map<string, number>> = Array.from({ length: bars }, () => new Map());
+  for (const { speaker, startSec, endSec } of segments) {
+    const from = Math.max(0, (startSec / duration) * bars);
+    const to = Math.min(bars, (endSec / duration) * bars);
+    for (let bar = Math.floor(from); bar < to; bar++) {
+      const share = Math.min(to, bar + 1) - Math.max(from, bar);
+      talk[bar].set(speaker, (talk[bar].get(speaker) ?? 0) + share);
+    }
+  }
+  const runs: Array<[string, number, number]> = [];
+  talk.forEach((shares, bar) => {
+    const [top, share] = [...shares].sort((a, b) => b[1] - a[1])[0] ?? ['', 0];
+    // A sliver of speech would otherwise paint over the pause around it
+    if (share < 0.25) return;
+    const last = runs[runs.length - 1];
+    if (last && last[0] === top && last[1] + last[2] === bar) last[2] += 1;
+    else runs.push([top, bar, 1]);
+  });
+  return runs;
+}
+
+const VoiceLane = memo(function VoiceLane({
+  segments,
+  track,
+  duration,
+  bars,
+}: {
+  segments?: TranscriptSegment[];
+  track: AudioTrackMode;
+  duration: number;
+  bars: number;
+}) {
+  const runs = useMemo(() => {
+    const heard = (segments ?? []).filter(
+      (s) => track === 'all' || (s.speaker === 'you') === (track === 'mic')
+    );
+    return voiceRuns(heard, duration, bars);
+  }, [segments, track, duration, bars]);
+  if (runs.length === 0) return null;
+  return (
+    <svg
+      className="voice-lane"
+      viewBox={`0 0 ${bars} 1`}
+      preserveAspectRatio="none"
+      aria-hidden="true"
+    >
+      {runs.map(([speaker, bar, length]) => (
+        <rect key={bar} className={speaker} x={bar} y={0} width={length} height={1} />
+      ))}
+    </svg>
+  );
+});
 
 interface AudioPlayerCardProps {
   recording: RecordingRecord;
@@ -76,6 +136,18 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
   const [isDragging, setIsDragging] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
 
+  // One bar every 4px, whatever the width
+  const [barCount, setBarCount] = useState(160);
+  useEffect(() => {
+    const el = waveRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width > 0) setBarCount(Math.max(20, Math.floor(entry.contentRect.width / 4)));
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
   // Determine available track files
   const trackAvailability = useMemo(
     () => ({
@@ -101,8 +173,8 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
         : track === 'mic'
           ? recording.peaks.mic
           : recording.peaks.all;
-    return resamplePeaks(raw, 80);
-  }, [track, recording.peaks]);
+    return resamplePeaks(raw, barCount);
+  }, [track, recording.peaks, barCount]);
 
   // State broadcasts rebuild every recording object, so only a new id or file counts as a change
   useLayoutEffect(() => {
@@ -481,6 +553,16 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
               );
             })}
           </div>
+
+          <VoiceLane
+            segments={recording.transcript?.segments}
+            track={track}
+            duration={duration}
+            bars={activePeaks.length}
+          />
+          {progressRatio > 0 && (
+            <span className="wave-playhead" style={{ left: `${progressRatio * 100}%` }} />
+          )}
 
           {hoverRatio !== null && duration > 0 && (
             <>

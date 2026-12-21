@@ -85,7 +85,7 @@ export const App: React.FC = () => {
   const latestStateRef = useRef<AppStateSnapshot | null>(null);
   const selectedIdRef = useRef<string | null>(null);
   const editingNotesRef = useRef(false);
-  const titleInputRef = useRef<HTMLInputElement>(null);
+  const titleInputRef = useRef<HTMLTextAreaElement>(null);
   const cancelTitleRef = useRef(false);
   const recordBusyRef = useRef(false);
   const deleteBusyRef = useRef(false);
@@ -919,18 +919,19 @@ export const App: React.FC = () => {
           <div className="detail-scroll">
             <div className="column">
               <header>
-                <input
+                <textarea
                   ref={titleInputRef}
-                  type="text"
+                  rows={1}
                   className="title-input"
                   aria-label="Recording title"
                   value={titleDraft}
                   placeholder="Untitled meeting"
-                  onChange={(e) => setTitleDraft(e.target.value)}
+                  onChange={(e) => setTitleDraft(e.target.value.replace(/\s*\n\s*/g, ' '))}
                   onBlur={() => void handleCommitTitle()}
                   onKeyDown={(e) => {
                     if (e.nativeEvent.isComposing) return;
                     if (e.key === 'Enter') {
+                      e.preventDefault();
                       e.currentTarget.blur();
                     } else if (e.key === 'Escape') {
                       cancelTitleRef.current = true;
@@ -1091,6 +1092,10 @@ export const App: React.FC = () => {
       />
 
       <SettingsPopover
+        look={layout.look}
+        textSize={layout.textSize}
+        onLook={(look) => updateLayout({ look })}
+        onTextSize={(step) => updateLayout((l) => ({ textSize: stepTextSize(l.textSize, step) }))}
         transcriptionSetup={state.transcriptionSetup}
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}

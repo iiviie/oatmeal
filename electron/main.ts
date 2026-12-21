@@ -434,7 +434,7 @@ class OatmealApp {
       title: 'Oatmeal',
       titleBarStyle: 'hiddenInset',
       trafficLightPosition: { x: 20, y: 18 },
-      backgroundColor: '#1c1c1e',
+      backgroundColor: '#13100e',
       show: false,
       webPreferences: {
         preload: path.join(__dirname, 'preload.js'),

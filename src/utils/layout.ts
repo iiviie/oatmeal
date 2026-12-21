@@ -3,7 +3,9 @@ import { useCallback, useEffect, useState } from 'react';
 export const SIDEBAR = { min: 212, max: 420, reset: 248 };
 export const PLAYER = { min: 56, max: 168, reset: 56 };
 export const TEXT_SIZES = [13, 14, 15, 16, 18, 20];
-const DEFAULT_TEXT = 14;
+const DEFAULT_TEXT = 15;
+export const LOOKS = ['oat', 'graphite'] as const;
+export type Look = (typeof LOOKS)[number];
 
 export interface Layout {
   sidebarWidth: number;
@@ -11,6 +13,7 @@ export interface Layout {
   playerHeight: number;
   playerHidden: boolean;
   textSize: number;
+  look: Look;
 }
 
 export const DEFAULT_LAYOUT: Layout = {
@@ -19,9 +22,19 @@ export const DEFAULT_LAYOUT: Layout = {
   playerHeight: PLAYER.reset,
   playerHidden: false,
   textSize: DEFAULT_TEXT,
+  look: 'oat',
 };
 
 const KEY = 'oatmeal.layout';
+
+/** The call alert is a separate window, so it reads the look for itself. */
+export function applyStoredLook(): void {
+  try {
+    document.documentElement.dataset.look = parseLayout(localStorage.getItem(KEY)).look;
+  } catch {
+    // The default look needs no attribute.
+  }
+}
 
 const within = (value: unknown, { min, max, reset }: typeof SIDEBAR) =>
   typeof value === 'number' && Number.isFinite(value)
@@ -43,6 +56,7 @@ export function parseLayout(raw: string | null): Layout {
     playerHeight: within(stored.playerHeight, PLAYER),
     playerHidden: stored.playerHidden === true,
     textSize: TEXT_SIZES.includes(stored.textSize as number) ? stored.textSize! : DEFAULT_TEXT,
+    look: LOOKS.includes(stored.look as Look) ? stored.look! : 'oat',
   };
 }
 
@@ -71,6 +85,7 @@ export function useLayout() {
   });
 
   useEffect(() => {
+    document.documentElement.dataset.look = layout.look;
     try {
       localStorage.setItem(KEY, JSON.stringify(layout));
     } catch {

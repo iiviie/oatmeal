@@ -105,9 +105,10 @@ const RecordingRow = React.memo<RecordingRowProps>(
         }
       >
         <span className="meeting-row-title">{rec.title || 'Untitled meeting'}</span>
-        <span className="meeting-row-time tabular">
-            {timeOnly ? formatTimeOfDay(rec.startedAt) : formatSidebarTime(rec.startedAt)}
-          </span>
+        <span className="meeting-row-sub tabular">
+          <span>{timeOnly ? formatTimeOfDay(rec.startedAt) : formatSidebarTime(rec.startedAt)}</span>
+          {rec.durationSec > 0 && <span>{formatDurationShort(rec.durationSec)}</span>}
+        </span>
       </button>
     );
   },
@@ -223,9 +224,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
       className={`meeting-row ${selectedId === activeRecording.id ? 'selected' : ''}`}
       onClick={() => onSelect(activeRecording.id)}
     >
-      <span className="record-dot pulsing" />
       <span className="meeting-row-title">{activeRecording.title || 'Untitled recording'}</span>
-      <span className="meeting-row-time tabular">{formatClock(activeRecording.elapsedSec)}</span>
+      <span className="meeting-row-sub tabular">
+        <span className="record-dot pulsing" />
+        <span>{formatClock(activeRecording.elapsedSec)}</span>
+      </span>
     </button>
   );
 

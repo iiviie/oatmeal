@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, ChevronRight, X } from 'lucide-react';
+import { Check, ChevronRight, X, Minus, Plus } from 'lucide-react';
+import { LOOKS, TEXT_SIZES, type Look } from '../utils/layout';
 import {
   AppSettings,
   LocalModelStatus,
@@ -19,6 +20,10 @@ interface SettingsPopoverProps {
   onUpdateSettings: (patch: Partial<AppSettings>) => void | Promise<unknown>;
   onRequestPermission: (kind: 'microphone' | 'systemAudio' | 'automation') => void;
   onOpenFolder: () => void;
+  look?: Look;
+  textSize?: number;
+  onLook?: (look: Look) => void;
+  onTextSize?: (step: -1 | 1) => void;
 }
 
 type SettingsTab = 'general' | 'transcription' | 'notes';
@@ -188,6 +193,10 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
   onUpdateSettings,
   onRequestPermission,
   onOpenFolder,
+  look = 'oat',
+  textSize = 15,
+  onLook,
+  onTextSize,
 }) => {
   const [tab, setTab] = useState<SettingsTab>('general');
   const [showAllPerms, setShowAllPerms] = useState(false);
@@ -436,6 +445,51 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
           )}
           {tab === 'general' ? (
             <>
+              <div className="row-group">
+                <div className="row">
+                  <span>Look</span>
+                  <div className="segmented" role="group" aria-label="Look">
+                    {LOOKS.map((name) => (
+                      <button
+                        key={name}
+                        type="button"
+                        className={`seg ${look === name ? 'active' : ''}`}
+                        aria-pressed={look === name}
+                        onClick={() => onLook?.(name)}
+                      >
+                        {name === 'oat' ? 'Oat' : 'Graphite'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="row">
+                  <span>Text size</span>
+                  <div className="stepper" role="group" aria-label="Text size">
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label="Smaller text"
+                      title="Smaller (⌘−)"
+                      disabled={textSize <= TEXT_SIZES[0]}
+                      onClick={() => onTextSize?.(-1)}
+                    >
+                      <Minus size={14} strokeWidth={1.75} />
+                    </button>
+                    <span className="tabular" aria-live="polite">{textSize}</span>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label="Bigger text"
+                      title="Bigger (⌘+)"
+                      disabled={textSize >= TEXT_SIZES[TEXT_SIZES.length - 1]}
+                      onClick={() => onTextSize?.(1)}
+                    >
+                      <Plus size={14} strokeWidth={1.75} />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
               <div className="row-group">
                 <div className="row">
                   <span>Notice Meet and Slack calls</span>

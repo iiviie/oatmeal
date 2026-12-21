@@ -1,54 +1,73 @@
+/*
+ * Three materials. The window is dark chrome. The meeting is a raised panel on
+ * it, and anything you can press is raised once more. Anything you type into,
+ * or that holds a control, is a well cut into the surface.
+ */
 :root {
   color-scheme: dark;
 
-  /* Neutral graphite, one blue. Red only means recording or delete. */
-  --bg-canvas: #1c1c1e;
-  --bg-sidebar: #161618;
-  --bg-panel: #27272a;
+  --bg-chrome: #111113;
+  --bg-canvas: #1f1f22;
+  --bg-sidebar: var(--bg-chrome);
+  --bg-panel: #29292d;
+  --bg-raised: #333338;
+  --bg-raised-hover: #3b3b41;
+  --bg-bar: rgba(48, 48, 53, 0.82);
 
-  --fill-weak: rgba(255, 255, 255, 0.055);
-  --fill: rgba(255, 255, 255, 0.09);
-  --fill-strong: rgba(255, 255, 255, 0.14);
+  --fill-weak: rgba(255, 255, 255, 0.05);
+  --fill: rgba(255, 255, 255, 0.085);
+  --fill-strong: rgba(255, 255, 255, 0.13);
   --fill-stronger: rgba(255, 255, 255, 0.2);
-  --line: rgba(255, 255, 255, 0.08);
+  --well: rgba(0, 0, 0, 0.26);
+  --line: rgba(255, 255, 255, 0.07);
 
-  --ink: #ececef;
-  --ink-2: #b0b0b6;
-  --ink-3: #909097;
-  --ink-4: #55555b;
+  --ink: #f1f1f3;
+  --ink-2: #b7b7be;
+  --ink-3: #94949c;
+  --ink-4: #5c5c64;
 
-  --accent: #6aa5ff;
-  --accent-text: #8ab8ff;
-  --accent-mid: rgba(106, 165, 255, 0.5);
-  --accent-soft: rgba(106, 165, 255, 0.12);
+  /* One blue, for what is playing, ticked or yours. Red only means recording or delete. */
+  --accent: #5e9eff;
+  --accent-text: #8dbaff;
+  --accent-mid: rgba(94, 158, 255, 0.5);
+  --accent-soft: rgba(94, 158, 255, 0.13);
   --accent-fill: #3873d9;
-  --accent-fill-hover: #3069cc;
+  --accent-fill-hover: #4079de;
 
-  --red: #f2564d;
-  --red-text: #ff8a82;
+  --red: #ff5a50;
+  --red-text: #ff8f87;
   --red-fill: #c93c34;
-  --red-fill-hover: #b8342d;
+  --red-fill-hover: #d0443c;
   --amber: #e6b566;
   --green: #6cc48a;
 
-  --shadow: 0 16px 40px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.09);
+  /* Light comes from above: a bright top edge, then a soft drop */
+  --edge: inset 0 1px 0 rgba(255, 255, 255, 0.09), inset 0 0 0 1px rgba(255, 255, 255, 0.045);
+  --lift-1: var(--edge), 0 1px 2px rgba(0, 0, 0, 0.32);
+  --lift-2: var(--edge), 0 0 0 1px rgba(0, 0, 0, 0.35), 0 2px 6px rgba(0, 0, 0, 0.22), 0 12px 32px rgba(0, 0, 0, 0.32);
+  --well-edge: inset 0 1px 2px rgba(0, 0, 0, 0.3), inset 0 0 0 1px rgba(255, 255, 255, 0.035);
+  --shadow: var(--edge), 0 0 0 1px rgba(0, 0, 0, 0.45), 0 18px 48px rgba(0, 0, 0, 0.55);
 
-  --radius: 7px;
-  --radius-lg: 10px;
+  --radius-sm: 6px;
+  --radius: 8px;
+  --radius-lg: 12px;
+  --radius-panel: 14px;
 
   --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif;
   --font-display: 'SF Pro Display', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   --font-mono: 'SF Mono', ui-monospace, Menlo, monospace;
 
   --ease: cubic-bezier(0.2, 0, 0, 1);
+  --glide: cubic-bezier(0.3, 1.15, 0.4, 1);
 
   /* Layout grid */
-  --top-h: 52px;
+  --frame: 8px;
+  --top-h: 48px;
   --bottom-h: 56px;
   --sidebar-w: 248px;
   --inset: 10px;
-  --gutter: 36px;
-  --column-w: 680px;
+  --gutter: 40px;
+  --column-w: 660px;
 }
 
 * {
@@ -65,7 +84,7 @@ body,
   overflow: hidden;
   font-family: var(--font-sans);
   color: var(--ink);
-  background: var(--bg-canvas);
+  background: var(--bg-chrome);
   -webkit-font-smoothing: antialiased;
   user-select: none;
 }

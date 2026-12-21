@@ -399,8 +399,8 @@ class OatmealApp {
       minHeight: 520,
       title: 'Oatmeal',
       titleBarStyle: 'hiddenInset',
-      trafficLightPosition: { x: 20, y: 18 },
-      backgroundColor: '#1c1c1e',
+      trafficLightPosition: { x: 20, y: 25 },
+      backgroundColor: '#111113',
       show: false,
       webPreferences: {
         preload: path.join(__dirname, 'preload.js'),

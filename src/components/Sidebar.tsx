@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Headphones, Settings, Square, Users } from 'lucide-react';
+import { Headphones, Search, Settings, Square, Users } from 'lucide-react';
 import { ActiveRecordingState, RecordingRecord, WatcherStatus } from '@shared/types';
 import { ActionMenu } from './ActionMenu';
 import {
@@ -151,6 +151,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {showSearch && (
         <div className="sidebar-search">
+          <Search size={14} strokeWidth={2} aria-hidden="true" />
           <input
             id="recording-search"
             className="field"

@@ -157,6 +157,27 @@ describe('LocalStorage', () => {
     expect(storage.getSettings().recordingsDir).toBe(recDir);
   });
 
+  it('survives corrupt settings and an unavailable folder without forgetting them', () => {
+    const { userData, settingsPath } = makeStorage();
+    const realHome = process.env.HOME;
+    process.env.HOME = makeTempDir();
+    try {
+      const fallback = path.join(process.env.HOME, 'Documents', 'Oatmeal');
+      const unplugged = path.join(settingsPath, 'Drive');
+      fs.writeFileSync(settingsPath, JSON.stringify({ recordingsDir: unplugged }));
+      const offline = new LocalStorage(userData);
+      expect(offline.getSettings().recordingsDir).toBe(fallback);
+      offline.updateSettings({ countdownSeconds: 9 });
+      expect(JSON.parse(fs.readFileSync(settingsPath, 'utf-8')).recordingsDir).toBe(unplugged);
+
+      fs.writeFileSync(settingsPath, '{"sarvamApiKey": "k');
+      expect(new LocalStorage(userData).getSettings().countdownSeconds).toBe(5);
+      expect(fs.readFileSync(`${settingsPath}.corrupt`, 'utf-8')).toContain('sarvamApiKey');
+    } finally {
+      process.env.HOME = realHome;
+    }
+  });
+
   it('makes safe folder names', () => {
     expect(slugify('../../Résumé: review')).toBe('resume-review');
     expect(slugify('会议')).toBe('meeting');

@@ -760,7 +760,8 @@ export class TranscriberService {
     await runTool(
       'Setup',
       uv,
-      ['pip', 'install', '--python', py, 'mlx-audio', 'soundfile'],
+      // Wheels only: a source build would need Xcode's compiler, which a clean Mac lacks
+      ['pip', 'install', '--only-binary', ':all:', '--python', py, 'mlx-audio>=0.6.10', 'soundfile'],
       1800000,
       env
     );

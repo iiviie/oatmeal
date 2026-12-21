@@ -1,7 +1,19 @@
 import { MeetingSource, RecordingRecord } from '@shared/types';
 
+function safeSeconds(sec: number): number {
+  return Number.isFinite(sec) ? Math.max(0, sec) : 0;
+}
+
+function formatShortDate(d: Date, now: Date): string {
+  return d.toLocaleDateString([], {
+    month: 'short',
+    day: 'numeric',
+    ...(d.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' as const }),
+  });
+}
+
 export function formatDurationShort(sec: number): string {
-  const total = Math.max(0, Math.round(sec));
+  const total = Math.round(safeSeconds(sec));
   if (total < 60) return total < 1 ? '0s' : `${total}s`;
   const mins = Math.floor(total / 60);
   if (mins < 60) return `${mins}m`;
@@ -11,7 +23,7 @@ export function formatDurationShort(sec: number): string {
 }
 
 export function formatDurationLong(sec: number): string {
-  const total = Math.max(0, Math.round(sec));
+  const total = Math.round(safeSeconds(sec));
   const hrs = Math.floor(total / 3600);
   const mins = Math.floor((total % 3600) / 60);
   const s = total % 60;
@@ -21,7 +33,7 @@ export function formatDurationLong(sec: number): string {
 }
 
 export function formatClock(sec: number): string {
-  const total = Math.max(0, Math.floor(sec));
+  const total = Math.floor(safeSeconds(sec));
   const hrs = Math.floor(total / 3600);
   const mins = Math.floor((total % 3600) / 60);
   const s = total % 60;
@@ -44,7 +56,7 @@ export function formatDateRange(startedAt: number, endedAt: number): string {
     ? 'Today'
     : isYesterday(start, now)
       ? 'Yesterday'
-      : start.toLocaleDateString([], { month: 'short', day: 'numeric' });
+      : formatShortDate(start, now);
 
   const startStr = formatTimeOfDay(startedAt);
   const endStr = formatTimeOfDay(endedAt);
@@ -57,7 +69,7 @@ export function formatSidebarTime(ts: number): string {
   if (isSameDay(d, now) || isYesterday(d, now)) {
     return formatTimeOfDay(ts);
   }
-  return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  return formatShortDate(d, now);
 }
 
 export function isSameDay(a: Date, b: Date): boolean {
@@ -98,6 +110,41 @@ export function groupRecordingsByDate(
     .map((label) => ({ label, items: buckets[label] }));
 }
 
+export function filterRecordings(recordings: RecordingRecord[], query: string): RecordingRecord[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return recordings;
+  return recordings.filter((r) => {
+    const haystack = [
+      r.title,
+      getSourceLabel(r.source),
+      r.notes?.markdown,
+      ...(r.transcript?.segments ?? []).map((s) => s.text),
+    ]
+      .filter(Boolean)
+      .join('\n')
+      .toLowerCase();
+    return words.every((w) => haystack.includes(w));
+  });
+}
+
+/** Which recording stays selected after the list changes underneath the user. */
+export function reconcileSelection(
+  selectedId: string | null,
+  prevIds: string[],
+  nextIds: string[]
+): string | null {
+  if (!selectedId || nextIds.includes(selectedId)) return selectedId;
+  const idx = prevIds.indexOf(selectedId);
+  if (idx < 0) return selectedId;
+  const remaining = new Set(nextIds);
+  return (
+    prevIds.slice(idx + 1).find((id) => remaining.has(id)) ??
+    prevIds.slice(0, idx).reverse().find((id) => remaining.has(id)) ??
+    nextIds[0] ??
+    null
+  );
+}
+
 export function getSourceLabel(source: MeetingSource, compact = false): string {
   switch (source) {
     case 'google-meet':
@@ -105,6 +152,7 @@ export function getSourceLabel(source: MeetingSource, compact = false): string {
     case 'slack-huddle':
       return compact ? 'Huddle' : 'Slack Huddle';
     case 'manual':
+    default:
       return 'Manual';
   }
 }

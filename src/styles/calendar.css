@@ -1,0 +1,140 @@
+.sidebar-search {
+  display: flex;
+  gap: 4px;
+}
+
+.calendar-toggle.filtering {
+  color: var(--accent-text);
+}
+
+.calendar {
+  flex-shrink: 0;
+  padding: 0 var(--inset) 4px;
+  animation: fade-in 140ms var(--ease);
+}
+
+.calendar-head {
+  display: flex;
+  align-items: center;
+}
+
+.calendar-month {
+  height: 28px;
+  min-width: 0;
+  margin-right: auto;
+  padding: 0 10px;
+  overflow: hidden;
+  border-radius: var(--radius);
+  font-size: 13px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: background-color 120ms var(--ease);
+}
+
+.calendar-month:hover {
+  background: var(--fill-weak);
+}
+
+.calendar-month:focus-visible,
+.calendar-day:focus-visible {
+  outline-offset: -2px;
+}
+
+.calendar-week {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  justify-items: center;
+}
+
+.calendar-weekday {
+  font-size: 11px;
+  line-height: 20px;
+  color: var(--ink-3);
+}
+
+.calendar-day {
+  position: relative;
+  width: 100%;
+  max-width: 34px;
+  height: 28px;
+  padding-bottom: 5px;
+  border-radius: var(--radius);
+  font-size: 12px;
+  line-height: 23px;
+  text-align: center;
+  color: var(--ink);
+  transition: background-color 120ms var(--ease);
+}
+
+.calendar-day:hover {
+  background: var(--fill-weak);
+}
+
+.calendar-day[aria-disabled] {
+  background: none;
+  color: var(--ink-4);
+  cursor: default;
+}
+
+.calendar-day.open {
+  background: var(--fill);
+}
+
+.calendar-day[aria-current] {
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.calendar-day[aria-selected='true'] {
+  background: var(--ink);
+  color: var(--bg-sidebar);
+}
+
+.calendar-dots {
+  position: absolute;
+  right: 0;
+  bottom: 4px;
+  left: 0;
+  display: flex;
+  justify-content: center;
+  gap: 2px;
+}
+
+.calendar-dots i {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.65;
+}
+
+.group-label.day-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.day-heading span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Taller than its line without making the heading taller than the others. */
+.day-heading button {
+  width: 24px;
+  height: 24px;
+  margin: -6px;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius);
+}
+
+.day-heading button:hover {
+  background: var(--fill);
+  color: var(--ink);
+}

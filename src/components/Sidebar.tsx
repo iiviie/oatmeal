@@ -2,10 +2,12 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Headphones, Settings, Square, Users } from 'lucide-react';
 import { ActiveRecordingState, RecordingRecord, WatcherStatus } from '@shared/types';
 import { ActionMenu } from './ActionMenu';
+import { DayHeading, useDayFilter } from './Calendar';
 import {
   formatClock,
   formatDurationShort,
   formatSidebarTime,
+  formatTimeOfDay,
   getSourceLabel,
   groupRecordingsByDate,
 } from '../utils/format';
@@ -16,9 +18,10 @@ const RecordingRow = React.memo<{
   rec: RecordingRecord;
   selected: boolean;
   dayKey: string;
+  timeOnly: boolean;
   onSelect: (id: string) => void;
 }>(
-  ({ rec, selected, onSelect }) => (
+  ({ rec, selected, timeOnly, onSelect }) => (
     <button
       type="button"
       className={`meeting-row ${selected ? 'selected' : ''}`}
@@ -27,7 +30,9 @@ const RecordingRow = React.memo<{
       onClick={() => onSelect(rec.id)}
     >
       <span className="meeting-row-title">{rec.title || 'Untitled meeting'}</span>
-      <span className="meeting-row-time tabular">{formatSidebarTime(rec.startedAt)}</span>
+      <span className="meeting-row-time tabular">
+        {timeOnly ? formatTimeOfDay(rec.startedAt) : formatSidebarTime(rec.startedAt)}
+      </span>
     </button>
   ),
   // Every state broadcast delivers fresh copies, so compare what the row shows.
@@ -39,6 +44,7 @@ const RecordingRow = React.memo<{
     a.rec.durationSec === b.rec.durationSec &&
     a.selected === b.selected &&
     a.dayKey === b.dayKey &&
+    a.timeOnly === b.timeOnly &&
     a.onSelect === b.onSelect
 );
 
@@ -73,6 +79,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const [recordMenuOpen, setRecordMenuOpen] = useState(false);
 
+  const days = useDayFilter({
+    recordings,
+    selectedId,
+    activeRecording,
+    searching: query.trim() !== '',
+    settingsOpen,
+    onSelect,
+  });
+
   // Re-render after midnight so "Today" does not go stale in an idle window.
   const [dayKey, setDayKey] = useState(() => new Date().toDateString());
   useEffect(() => {
@@ -84,9 +99,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
     document.querySelector('.sidebar-list .meeting-row.selected')?.scrollIntoView?.({
       block: 'nearest',
     });
-  }, [selectedId]);
+  }, [selectedId, days.day]);
 
-  const groups = useMemo(() => groupRecordingsByDate(recordings), [recordings, dayKey]);
+  const groups = useMemo(
+    () =>
+      days.heading
+        ? [{ label: days.heading, items: days.shown }]
+        : groupRecordingsByDate(recordings),
+    [recordings, dayKey, days.heading, days.shown]
+  );
   const hasTodayGroup = groups.some((g) => g.label === 'Today');
 
   const status =
@@ -168,8 +189,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
               }
             }}
           />
+          {days.toggle}
         </div>
       )}
+      {showSearch && days.calendar}
 
       <div className="sidebar-list">
         {activeRecording && !hasTodayGroup && (
@@ -181,7 +204,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {groups.map((group) => (
               <React.Fragment key={group.label}>
-                <div className="group-label">{group.label}</div>
+                {days.day ? (
+                  <DayHeading label={group.label} onClear={days.clear} />
+                ) : (
+                  <div className="group-label">{group.label}</div>
+                )}
 
                 {group.label === 'Today' && liveRow}
                 {group.items.map((rec) => (
@@ -190,12 +217,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     rec={rec}
                     selected={selectedId === rec.id}
                     dayKey={dayKey}
+                    timeOnly={days.day !== null}
                     onSelect={onSelect}
                   />
                 ))}
               </React.Fragment>
             ))}
-        {recordings.length === 0 && (showSearch || !activeRecording) && (
+        {days.shown.length === 0 && (showSearch || !activeRecording) && (
           <div className={showSearch ? 'group-label' : 'sr-only'} role="status">
             {showSearch ? 'No matches' : 'No recordings yet'}
           </div>

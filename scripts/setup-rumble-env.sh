@@ -24,8 +24,29 @@ for candidate in /opt/homebrew/bin/uv /usr/local/bin/uv "$HOME/.local/bin/uv"; d
   if [ -z "$UV_BIN" ] && [ -x "$candidate" ]; then UV_BIN="$candidate"; fi
 done
 if [ -z "$UV_BIN" ]; then
-  echo "Error: uv is required to install the Rumble-2-Flash MLX runtime (brew install uv)" >&2
-  exit 1
+  # Keep the version and checksum in step with electron/transcriber.ts
+  UV_VERSION="0.14.0"
+  UV_SHA256="9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1"
+  UV_DIR="$(dirname "$VENV_DIR")/tools/uv-$UV_VERSION"
+  UV_BIN="$UV_DIR/uv"
+  export UV_PYTHON_PREFERENCE=only-managed
+  if [ ! -x "$UV_BIN" ]; then
+    echo "Downloading uv $UV_VERSION..."
+    UV_TMP="$(mktemp -d)"
+    trap 'rm -rf "$UV_TMP"' EXIT
+    if ! curl -fsSL --retry 3 -o "$UV_TMP/uv.tar.gz" \
+      "https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-aarch64-apple-darwin.tar.gz"; then
+      echo "Error: could not download uv. Check your connection and try again." >&2
+      exit 1
+    fi
+    if ! echo "$UV_SHA256  $UV_TMP/uv.tar.gz" | shasum -a 256 -c - >/dev/null 2>&1; then
+      echo "Error: the uv download did not match its checksum" >&2
+      exit 1
+    fi
+    tar -xzf "$UV_TMP/uv.tar.gz" -C "$UV_TMP" --strip-components 1
+    mkdir -p "$UV_DIR"
+    mv "$UV_TMP/uv" "$UV_BIN"
+  fi
 fi
 
 echo "Setting up Rumble-2-Flash MLX runtime at $VENV_DIR..."

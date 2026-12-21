@@ -7,6 +7,7 @@ import {
   Notification,
   protocol,
   screen,
+  session,
   shell,
   Tray,
 } from 'electron';
@@ -863,6 +864,10 @@ class OatmealApp {
     autoTriggered = false,
     meetingUrl?: string
   ): Promise<ActiveRecordingState | null> {
+    // The previous recorder reports "stopped" slightly before its process exits
+    for (let i = 0; i < 30 && !this.activeRecording && this.recorder.isRunning(); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
     if (this.activeRecording || this.recorder.isRunning()) {
       return this.activeRecording;
     }
@@ -1102,7 +1107,10 @@ class OatmealApp {
           this.logDetector(
             `Auto-triggering notes agent (${latestSettings.notesAgentProvider}) for ${recordingId}`
           );
-          void this.runNotesGeneration(recordingId);
+          // Re-transcribing must not replace notes that already exist
+          if (!this.storage.findRecordingById(recordingId)?.notes?.markdown.trim()) {
+            void this.runNotesGeneration(recordingId);
+          }
         } else if (latestSettings.notesWebhookUrl.trim()) {
           // Fire passive webhook notification even if CLI notes agent is off
           const refreshed = this.storage.findRecordingById(recordingId);
@@ -1111,7 +1119,9 @@ class OatmealApp {
               .notifyWebhookIfConfigured(refreshed, latestSettings)
               .then((wh) => {
                 if (wh?.markdown) {
-                  if (wh.title && isGenericTitle(refreshed.title)) {
+                  const latest = this.storage.findRecordingById(recordingId);
+                  if (!latest || latest.notes?.markdown.trim()) return;
+                  if (wh.title && isGenericTitle(latest.title)) {
                     this.storage.renameRecording(recordingId, wh.title);
                   }
                   this.storage.saveNotes(recordingId, wh.markdown, 'Webhook');
@@ -1358,8 +1368,9 @@ class OatmealApp {
       if (!target) return false;
       try {
         await shell.trashItem(target.folderPath);
-      } catch {
-        fs.rmSync(target.folderPath, { recursive: true, force: true });
+      } catch (err) {
+        console.error('Could not move recording to Trash:', err);
+        return false;
       }
       this.activeTranscriptions.delete(id);
       this.activeNotesJobs.delete(id);
@@ -1455,7 +1466,22 @@ if (!gotSingleInstanceLock) {
     oatmealApp.showMainWindow();
   });
 
-  app.whenReady().then(() => oatmealApp.init());
+  app.on('web-contents-created', (_e, contents) => {
+    contents.setWindowOpenHandler(({ url }) => {
+      if (/^https?:\/\//i.test(url)) void shell.openExternal(url).catch(() => undefined);
+      return { action: 'deny' };
+    });
+    contents.on('will-navigate', (event, url) => {
+      if (url !== contents.getURL()) event.preventDefault();
+    });
+  });
+
+  app.whenReady().then(() => {
+    session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) =>
+      callback(permission === 'clipboard-sanitized-write')
+    );
+    return oatmealApp.init();
+  });
 
   app.on('activate', () => {
     oatmealApp.showMainWindow();

@@ -5,6 +5,7 @@ import https from 'https';
 import os from 'os';
 import path from 'path';
 import readline from 'readline';
+import { pipeline } from 'stream';
 import { promisify } from 'util';
 import {
   AppSettings,
@@ -26,8 +27,8 @@ const MODEL_SIZE_MB = 574;
 const RUMBLE_MODEL_ID = 'cagataydev/rumble-2-flash-mlx-8bit';
 
 const HALLUCINATION_PATTERNS = [
-  /^\[.*\]$/,
-  /^\(.*\)$/,
+  /^\[[^\]]*\]$/,
+  /^\([^)]*\)$/,
   /^♪+$/,
   /^\.+$/,
   /^(you\.?|thank you\.?|thanks for watching\.?|thank you for watching\.?|bye\.?|goodbye\.?|subtitles by.*|amara\.org.*)$/i,
@@ -62,17 +63,21 @@ function normalizeText(text: string): string {
     .trim();
 }
 
-function tokenSimilarity(a: string, b: string): { jaccard: number; containment: number } {
+/** `containment` is the share of `a`'s words that also appear in `b`. */
+function tokenSimilarity(
+  a: string,
+  b: string
+): { jaccard: number; containment: number; wordsInA: number } {
   const setA = new Set(normalizeText(a).split(' ').filter(Boolean));
   const setB = new Set(normalizeText(b).split(' ').filter(Boolean));
-  if (setA.size === 0 || setB.size === 0) return { jaccard: 0, containment: 0 };
+  if (setA.size === 0 || setB.size === 0) return { jaccard: 0, containment: 0, wordsInA: setA.size };
   let inter = 0;
   for (const tok of setA) {
     if (setB.has(tok)) inter++;
   }
   const jaccard = inter / (setA.size + setB.size - inter);
-  const containment = inter / Math.min(setA.size, setB.size);
-  return { jaccard, containment };
+  const containment = inter / setA.size;
+  return { jaccard, containment, wordsInA: setA.size };
 }
 
 function overlapRatio(aStart: number, aEnd: number, bStart: number, bEnd: number): number {
@@ -108,13 +113,18 @@ export function mergeDualStemTranscripts(
     .filter((s) => s.text.length > 0);
 
   // Suppress speaker-to-mic bleed: if a `mic` segment overlaps strongly in time with a
-  // `system` segment AND shares >= 55% words (or >= 68% containment when lengths differ),
-  // it's remote audio leaking into the laptop mic.
+  // `system` segment AND shares >= 55% words (or >= 72% of the mic words appear in it),
+  // it's remote audio leaking into the laptop mic. One or two word replies ("haan", "yes")
+  // match long remote turns by chance, so those need near-identical text and timing.
   const filteredMic = cleanMic.filter((micSeg) => {
     for (const sysSeg of cleanSys) {
       const ov = overlapRatio(micSeg.startSec, micSeg.endSec, sysSeg.startSec, sysSeg.endSec);
       if (ov >= 0.5) {
-        const { jaccard, containment } = tokenSimilarity(micSeg.text, sysSeg.text);
+        const { jaccard, containment, wordsInA } = tokenSimilarity(micSeg.text, sysSeg.text);
+        if (wordsInA < 3) {
+          if (jaccard >= 0.99 && Math.abs(micSeg.startSec - sysSeg.startSec) <= 0.6) return false;
+          continue;
+        }
         if (jaccard >= 0.55 || containment >= 0.72) {
           return false;
         }
@@ -123,10 +133,9 @@ export function mergeDualStemTranscripts(
     return true;
   });
 
-  const combined = [...filteredMic, ...cleanSys].sort((a, b) => {
-    if (Math.abs(a.startSec - b.startSec) > 0.05) return a.startSec - b.startSec;
-    return a.endSec - b.endSec;
-  });
+  const combined = [...filteredMic, ...cleanSys].sort(
+    (a, b) => a.startSec - b.startSec || a.endSec - b.endSec
+  );
 
   // Coalesce consecutive short turns from the same speaker separated by <= 1.2s
   const merged: TranscriptSegment[] = [];
@@ -181,12 +190,11 @@ export function hasAudibleEnergy(
     const dataBytes = stat.size - dataStart;
     if (dataBytes <= 0) return false;
 
-    // Sample up to 120 windows evenly across the recording
+    // Check every window: sampling a long meeting can miss someone who only spoke briefly
     const totalWindows = Math.max(1, Math.floor(dataBytes / windowBytes));
-    const windowStep = Math.max(1, Math.floor(totalWindows / 120));
     let activeWindows = 0;
 
-    for (let w = 0; w < totalWindows; w += windowStep) {
+    for (let w = 0; w < totalWindows; w++) {
       const offset = dataStart + w * windowBytes;
       const toRead = Math.min(windowBytes, stat.size - offset);
       if (toRead < frameBytes * 100) break;
@@ -194,8 +202,8 @@ export function hasAudibleEnergy(
 
       let sumSq = 0;
       let count = 0;
-      // Step by 2 samples for speed
-      for (let i = 0; i + 1 < bytesRead; i += 4) {
+      // Every 3rd sample for speed; an odd step still covers both stereo channels
+      for (let i = 0; i + 1 < bytesRead; i += 6) {
         const s = buf.readInt16LE(i) / 32768;
         sumSq += s * s;
         count++;
@@ -238,7 +246,7 @@ export function computeSegmentRMS16kMono(
 
   const fd = fs.openSync(wavPath, 'r');
   try {
-    const cap = Math.min(length, 16000 * 2 * 10); // cap at 10s sample per segment
+    const cap = Math.min(length, 16000 * 2 * 60); // cap at 60s sample per segment
     const buf = Buffer.alloc(cap);
     const bytesRead = fs.readSync(fd, buf, 0, cap, startByte);
     let sumSq = 0;
@@ -262,14 +270,36 @@ export function filterSilentSegments(
   return segments.filter((seg) => computeSegmentRMS16kMono(wav16kPath, seg.startSec, seg.endSec) >= minRms);
 }
 
+async function runTool(
+  label: string,
+  bin: string,
+  args: string[],
+  timeoutMs: number
+): Promise<void> {
+  try {
+    await execFileAsync(bin, args, { timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024 });
+  } catch (err) {
+    const e = err as Error & { killed?: boolean; stderr?: string; code?: string | number };
+    if (e.killed && e.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+      throw new Error(`${label} timed out after ${Math.round(timeoutMs / 60000)} min. Try again.`);
+    }
+    const detail = (e.stderr || '').trim().slice(-260) || e.message.slice(0, 260);
+    throw new Error(`${label} failed: ${detail}`);
+  }
+}
+
 async function convertTo16kMonoWav(
   ffmpegPath: string,
   inputWav: string,
   outputWav: string
 ): Promise<void> {
-  await execFileAsync(
+  await runTool(
+    'Audio preparation (ffmpeg)',
     ffmpegPath,
     [
+      '-nostdin',
+      '-loglevel',
+      'error',
       '-y',
       '-i',
       inputWav,
@@ -281,7 +311,7 @@ async function convertTo16kMonoWav(
       'pcm_s16le',
       outputWav,
     ],
-    { timeout: 120000 }
+    600000
   );
 }
 
@@ -314,6 +344,40 @@ export function parseWhisperJson(jsonPath: string, speaker: SpeakerRole): Transc
     });
   }
   return out;
+}
+
+/** One chunk failing loses the whole transcript, so ride out rate limits and network blips. */
+export async function postToSarvam(
+  form: FormData,
+  apiKey: string,
+  retryDelayMs = 2000
+): Promise<unknown> {
+  const maxAttempts = 4;
+  for (let attempt = 1; ; attempt++) {
+    let failure: string;
+    try {
+      const resp = await fetch('https://api.sarvam.ai/speech-to-text', {
+        method: 'POST',
+        headers: { 'api-subscription-key': apiKey },
+        body: form,
+        signal: AbortSignal.timeout(90000),
+      });
+      if (resp.ok) return await resp.json();
+      const body = (await resp.text()).slice(0, 180);
+      if (resp.status === 401 || resp.status === 403) {
+        failure = 'Sarvam rejected the API key. Check it in Settings.';
+      } else if (resp.status === 429) {
+        failure = `Sarvam rate limit or credits reached (429): ${body}`;
+      } else {
+        failure = `Sarvam API error (${resp.status}): ${body}`;
+      }
+      if (resp.status !== 429 && resp.status < 500) attempt = maxAttempts;
+    } catch (err) {
+      failure = `Could not reach Sarvam: ${(err as Error).message}`;
+    }
+    if (attempt >= maxAttempts) throw new Error(failure);
+    await new Promise((r) => setTimeout(r, retryDelayMs * 2 ** (attempt - 1)));
+  }
 }
 
 function resolveRumbleScriptPath(): string {
@@ -353,6 +417,24 @@ export class TranscriberService {
     return path.join(this.rumbleVenvDir, 'bin', 'python');
   }
 
+  /** An interrupted install leaves `python` behind without the packages, so check both. */
+  private isRumbleVenvReady(): boolean {
+    if (!fs.existsSync(this.getRumblePythonPath())) return false;
+    try {
+      const lib = path.join(this.rumbleVenvDir, 'lib');
+      return fs.readdirSync(lib).some((dir) => {
+        const site = path.join(lib, dir, 'site-packages');
+        return (
+          fs.existsSync(path.join(site, 'mlx_audio')) &&
+          (fs.existsSync(path.join(site, 'soundfile.py')) ||
+            fs.existsSync(path.join(site, 'soundfile')))
+        );
+      });
+    } catch {
+      return false;
+    }
+  }
+
   public isRumbleModelCached(): boolean {
     const hfCache = path.join(
       os.homedir(),
@@ -375,7 +457,7 @@ export class TranscriberService {
     const modelPath = this.getModelPath();
     const downloaded = fs.existsSync(modelPath) && fs.statSync(modelPath).size > 200_000_000;
     return {
-      rumbleVenvReady: fs.existsSync(this.getRumblePythonPath()),
+      rumbleVenvReady: this.isRumbleVenvReady(),
       rumbleModelCached: this.isRumbleModelCached(),
       whisperCliAvailable: Boolean(findExecutable('whisper-cli')),
       ffmpegAvailable: Boolean(findExecutable('ffmpeg')),
@@ -389,7 +471,7 @@ export class TranscriberService {
     onStatus: (detail: string) => void
   ): Promise<string> {
     const py = this.getRumblePythonPath();
-    if (fs.existsSync(py)) return py;
+    if (!this.rumbleSetupPromise && this.isRumbleVenvReady()) return py;
     if (this.rumbleSetupPromise) return this.rumbleSetupPromise;
 
     this.rumbleSetupPromise = (async () => {
@@ -399,13 +481,15 @@ export class TranscriberService {
       }
       onStatus('Setting up Rumble-2-Flash MLX runtime (one-time)…');
       fs.mkdirSync(this.userDataDir, { recursive: true });
-      await execFileAsync(uv, ['venv', '--python', '3.12', this.rumbleVenvDir], {
-        timeout: 120000,
-      });
-      await execFileAsync(
+      if (!fs.existsSync(py)) {
+        fs.rmSync(this.rumbleVenvDir, { recursive: true, force: true });
+        await runTool('Rumble setup', uv, ['venv', '--python', '3.12', this.rumbleVenvDir], 600000);
+      }
+      await runTool(
+        'Rumble setup',
         uv,
         ['pip', 'install', '--python', py, 'mlx-audio', 'soundfile'],
-        { timeout: 300000 }
+        900000
       );
       return py;
     })().finally(() => {
@@ -481,25 +565,25 @@ export class TranscriberService {
           }
         });
 
-        res.pipe(outStream);
-
-        outStream.on('finish', () => {
-          outStream.close(() => {
-            fs.renameSync(tmpPath, destPath);
-            onProgress(100, 'Whisper model ready');
-            resolve(destPath);
-          });
-        });
-
-        outStream.on('error', (err) => {
+        // pipeline (unlike pipe) also fails when the connection drops midway
+        pipeline(res, outStream, (err) => {
           try {
+            if (err) throw err;
+            if (totalBytes > 0 && received !== totalBytes) throw new Error('file is incomplete');
+            fs.renameSync(tmpPath, destPath);
+          } catch (e) {
             fs.rmSync(tmpPath, { force: true });
-          } catch {
-            // ignore
+            reject(
+              new Error(`Whisper model download failed: ${(e as Error).message}. Check your connection and try again.`)
+            );
+            return;
           }
-          reject(err);
+          onProgress(100, 'Whisper model ready');
+          resolve(destPath);
         });
       });
+
+      req.setTimeout(60000, () => req.destroy(new Error('connection stalled')));
 
       req.on('error', (err) => {
         try {
@@ -520,6 +604,12 @@ export class TranscriberService {
     const ffmpegPath = findExecutable('ffmpeg');
     if (!ffmpegPath) {
       throw new Error('ffmpeg is required for audio preparation. Install via: brew install ffmpeg');
+    }
+
+    // Fail rather than return an empty transcript, which would replace an existing one
+    const stems = [recording.files.mic, recording.files.system];
+    if (!stems.some((p) => p && fs.existsSync(p))) {
+      throw new Error('The audio files for this recording could not be found.');
     }
 
     const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oatmeal-stt-'));
@@ -648,7 +738,24 @@ export class TranscriberService {
       const rl = readline.createInterface({ input: child.stdout });
       let stderrBuf = '';
 
+      const killChild = () => child.kill('SIGKILL');
+      process.once('exit', killChild);
+      // The model download prints nothing, so only a very long silence counts as a hang
+      const idleMs = 45 * 60000;
+      let timedOut = false;
+      const onIdle = () => {
+        timedOut = true;
+        killChild();
+      };
+      let idleTimer = setTimeout(onIdle, idleMs);
+      const cleanup = () => {
+        clearTimeout(idleTimer);
+        process.removeListener('exit', killChild);
+      };
+
       rl.on('line', (line) => {
+        clearTimeout(idleTimer);
+        idleTimer = setTimeout(onIdle, idleMs);
         const trimmed = line.trim();
         if (!trimmed.startsWith('{')) return;
         try {
@@ -688,12 +795,17 @@ export class TranscriberService {
       });
 
       child.stderr.on('data', (chunk) => {
-        stderrBuf += chunk.toString();
+        stderrBuf = (stderrBuf + chunk.toString()).slice(-4000);
       });
 
-      child.on('error', (err) => reject(err));
+      child.on('error', (err) => {
+        cleanup();
+        reject(new Error(`Could not start Rumble-2-Flash: ${err.message}`));
+      });
       child.on('close', (code) => {
+        cleanup();
         if (code === 0) resolve();
+        else if (timedOut) reject(new Error('Rumble-2-Flash stopped responding. Try again.'));
         else reject(new Error(`Rumble-2-Flash exited (${code}): ${stderrBuf.slice(-260)}`));
       });
     });
@@ -823,7 +935,10 @@ export class TranscriberService {
     lang: string,
     promptText: string
   ): Promise<void> {
-    await execFileAsync(
+    // Allow twice real time so long meetings are not cut off (16kHz mono 16-bit = 32 bytes/ms)
+    const audioMs = fs.statSync(wavPath).size / 32;
+    await runTool(
+      'Whisper transcription',
       whisperCli,
       [
         '-m',
@@ -843,7 +958,7 @@ export class TranscriberService {
         '-of',
         outPrefix,
       ],
-      { timeout: 600000, maxBuffer: 10 * 1024 * 1024 }
+      Math.max(600000, Math.round(audioMs * 2))
     );
   }
 
@@ -922,9 +1037,13 @@ export class TranscriberService {
     const pattern = path.join(chunkDir, 'chunk_%04d.wav');
 
     // Split into 25s 16kHz mono chunks (Sarvam REST limit is 30s per call)
-    await execFileAsync(
+    await runTool(
+      'Audio preparation (ffmpeg)',
       ffmpegPath,
       [
+        '-nostdin',
+        '-loglevel',
+        'error',
         '-y',
         '-i',
         inputWav,
@@ -940,7 +1059,7 @@ export class TranscriberService {
         String(chunkSec),
         pattern,
       ],
-      { timeout: 120000 }
+      600000
     );
 
     const files = fs
@@ -965,20 +1084,7 @@ export class TranscriberService {
       form.append('language_code', langCode);
       form.append('with_timestamps', 'true');
 
-      const resp = await fetch('https://api.sarvam.ai/speech-to-text', {
-        method: 'POST',
-        headers: {
-          'api-subscription-key': apiKey,
-        },
-        body: form,
-      });
-
-      if (!resp.ok) {
-        const body = await resp.text();
-        throw new Error(`Sarvam API error (${resp.status}): ${body.slice(0, 180)}`);
-      }
-
-      const data = (await resp.json()) as {
+      const data = (await postToSarvam(form, apiKey)) as {
         transcript?: string;
         timestamps?: {
           words?: string[];

@@ -152,8 +152,8 @@ body.alert-body #alert-root {
 .alert-start-link {
   font-size: 11px;
   font-weight: 500;
-  color: var(--accent-primary);
-  padding: 0 3px;
+  color: var(--accent-primary-hover);
+  padding: 3px;
 }
 
 .alert-start-link:hover {
@@ -173,4 +173,21 @@ body.alert-body #alert-root {
 
 .alert-stop-link:hover {
   background: rgba(201, 59, 50, 0.16);
+}
+
+.alert-actions button:disabled {
+  opacity: 0.5;
+  cursor: default;
+  text-decoration: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .alert-pill,
+  .alert-rec-dot {
+    animation: none;
+  }
+
+  .alert-ring-progress {
+    transition: none;
+  }
 }

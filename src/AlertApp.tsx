@@ -8,20 +8,38 @@ const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
 export const AlertApp: React.FC = () => {
   const [alert, setAlert] = useState<CountdownAlertState | null>(null);
+  const [pending, setPending] = useState(false);
 
   useEffect(() => {
-    void window.oatmeal.getAlertState().then((initial) => {
-      if (initial) setAlert(initial);
-    });
+    let receivedPush = false;
     const unsub = window.oatmeal.onAlertState((next) => {
+      receivedPush = true;
       setAlert(next);
     });
+    window.oatmeal
+      .getAlertState()
+      .then((initial) => {
+        // A pushed state is always newer than this reply
+        if (initial && !receivedPush) setAlert(initial);
+      })
+      .catch(() => undefined);
     return unsub;
   }, []);
 
+  const alertKey = alert ? `${alert.meetingKey}:${alert.phase}` : null;
+  useEffect(() => setPending(false), [alertKey]);
+
   if (!alert) return null;
 
-  const totalMs = Math.max(1000, alert.totalSec * 1000);
+  const run = (action: () => Promise<void>) => {
+    if (pending) return;
+    setPending(true);
+    action().catch(() => setPending(false));
+  };
+
+  // The main process never counts down from less than 3 seconds
+  const totalMs = Math.max(3, alert.totalSec) * 1000;
+  const starting = alert.phase === 'countdown' && (pending || alert.remainingMs <= 0);
   const progress = Math.max(0, Math.min(1, alert.remainingMs / totalMs));
   const dashOffset = RING_CIRCUMFERENCE * (1 - progress);
   const secondsLeft = Math.max(1, Math.ceil(alert.remainingMs / 1000));
@@ -58,9 +76,14 @@ export const AlertApp: React.FC = () => {
         <div className="alert-copy">
           {alert.phase === 'countdown' ? (
             <>
-              <div className="alert-title">{alert.title || sourceLabel}</div>
+              <div className="alert-title" title={alert.title || sourceLabel}>
+                {alert.title || sourceLabel}
+              </div>
               <div className="alert-sub tabular">
-                {sourceLabel} · Recording in {secondsLeft}s…
+                {sourceLabel} ·{' '}
+                <span aria-live="off">
+                  {starting ? 'One moment…' : `Recording in ${secondsLeft}s…`}
+                </span>
               </div>
             </>
           ) : (
@@ -79,14 +102,16 @@ export const AlertApp: React.FC = () => {
               <button
                 type="button"
                 className="alert-cancel-btn"
-                onClick={() => void window.oatmeal.cancelCountdown()}
+                disabled={starting}
+                onClick={() => run(window.oatmeal.cancelCountdown)}
               >
                 Cancel
               </button>
               <button
                 type="button"
                 className="alert-start-link"
-                onClick={() => void window.oatmeal.startCountdownNow()}
+                disabled={starting}
+                onClick={() => run(window.oatmeal.startCountdownNow)}
               >
                 Start now
               </button>
@@ -95,9 +120,10 @@ export const AlertApp: React.FC = () => {
             <button
               type="button"
               className="alert-stop-link"
-              onClick={() => void window.oatmeal.stopFromAlert()}
+              disabled={pending}
+              onClick={() => run(window.oatmeal.stopFromAlert)}
             >
-              Stop
+              {pending ? 'Stopping…' : 'Stop'}
             </button>
           )}
         </div>

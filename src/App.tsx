@@ -854,6 +854,7 @@ export const App: React.FC = () => {
       </main>
 
       <SettingsPopover
+        transcriptionSetup={state.transcriptionSetup}
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         settings={state.settings}

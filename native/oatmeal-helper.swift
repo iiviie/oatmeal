@@ -1122,7 +1122,10 @@ func mixAndGeneratePeaks(outDir: URL, fallbackDuration: Double) -> MixResult {
             AVLinearPCMIsFloatKey: false,
             AVLinearPCMIsBigEndianKey: false
         ]
-        if let outFile = try? AVAudioFile(forWriting: mixedURL, settings: outSettings, commonFormat: .pcmFormatFloat32, interleaved: false),
+        // Mix to a side file so an interrupted mix never leaves an unreadable mixed.wav
+        let partialURL = outDir.appendingPathComponent("mixed.partial.wav")
+        var mixOk = false
+        if let outFile = try? AVAudioFile(forWriting: partialURL, settings: outSettings, commonFormat: .pcmFormatFloat32, interleaved: false),
            let outFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 2, interleaved: false) {
 
             let chunk = 16384
@@ -1131,6 +1134,7 @@ func mixAndGeneratePeaks(outDir: URL, fallbackDuration: Double) -> MixResult {
             let outBuf = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: AVAudioFrameCount(chunk))
 
             var written: Int64 = 0
+            var writeFailed = false
             while written < maxFrames, let dst = outBuf {
                 let toRead = AVAudioFrameCount(min(Int64(chunk), maxFrames - written))
                 var sysRead = 0
@@ -1173,12 +1177,20 @@ func mixAndGeneratePeaks(outDir: URL, fallbackDuration: Double) -> MixResult {
                         dstL[i] = tanh((sL + m) * 0.92)
                         dstR[i] = tanh((sR + m) * 0.92)
                     }
-                    try? outFile.write(from: dst)
+                    do {
+                        try outFile.write(from: dst)
+                    } catch {
+                        logError("Mix write failed: \(error.localizedDescription)")
+                        writeFailed = true
+                        break
+                    }
                 }
                 written += Int64(frameCount)
             }
-            hasMixed = written > 0
+            mixOk = written > 0 && !writeFailed
         }
+        hasMixed = mixOk && rename(partialURL.path, mixedURL.path) == 0
+        if !hasMixed { try? FileManager.default.removeItem(at: partialURL) }
     }
 
     let (allPeaks, mixedDur) = computePeaks(url: mixedURL)

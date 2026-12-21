@@ -9,6 +9,7 @@ import {
   TranscriptData,
   WaveformPeaks,
 } from '../shared/types';
+import { SETTING_CHOICES } from './ipcGuards';
 
 const DEFAULT_PEAKS: WaveformPeaks = {
   all: new Array(120).fill(0.08),
@@ -33,9 +34,10 @@ export function getDefaultSettings(): AppSettings {
     sarvamApiKey: '',
     rumbleDefaultApplied: true,
     autoGenerateNotes: true,
-    notesAgentProvider: 'codex',
+    notesAgentProvider: 'auto',
     notesModel: '',
     notesWebhookUrl: '',
+    setupCompleted: false,
   };
 }
 
@@ -189,6 +191,21 @@ export class LocalStorage {
       this.settings.recordingsDir = getDefaultRecordingsDir();
       fs.mkdirSync(this.settings.recordingsDir, { recursive: true });
     }
+    // Someone who already has recordings has used Oatmeal before, even without saved settings
+    if (!fs.existsSync(this.settingsPath) && this.hasRecordings()) {
+      this.settings.setupCompleted = true;
+    }
+  }
+
+  private hasRecordings(): boolean {
+    try {
+      const base = this.settings.recordingsDir;
+      return fs
+        .readdirSync(base, { withFileTypes: true })
+        .some((e) => e.isDirectory() && fs.existsSync(path.join(base, e.name, 'meta.json')));
+    } catch {
+      return false;
+    }
   }
 
   private loadSettings(): AppSettings {
@@ -203,7 +220,13 @@ export class LocalStorage {
         for (const key of Object.keys(known)) {
           if (key in parsed && typeof parsed[key] !== typeof known[key]) delete parsed[key];
         }
-        const merged: AppSettings = { ...defaults, ...parsed };
+        for (const [key, allowed] of Object.entries(SETTING_CHOICES)) {
+          if (key in parsed && !(allowed as readonly unknown[]).includes(parsed[key])) {
+            delete parsed[key];
+          }
+        }
+        // Settings saved before the first-run screen existed belong to existing users
+        const merged: AppSettings = { ...defaults, setupCompleted: true, ...parsed };
         if (!path.isAbsolute(merged.recordingsDir)) merged.recordingsDir = defaults.recordingsDir;
         // Avoid collision with ~/oatmeal source repo on case-insensitive macOS APFS
         if (
@@ -232,6 +255,7 @@ export class LocalStorage {
       } catch {
         // ignore
       }
+      defaults.setupCompleted = true;
     }
     return defaults;
   }
@@ -377,17 +401,49 @@ export class LocalStorage {
     return null;
   }
 
+  /** Another process, such as a recorder outliving a crash, may still be writing or mixing. */
+  private isBeingWritten(folderPath: string): boolean {
+    const lastWrite = Math.max(
+      ...fs.readdirSync(folderPath).map((name) => fs.statSync(path.join(folderPath, name)).mtimeMs),
+      0
+    );
+    return Date.now() - lastWrite < RECOVERY_IDLE_MS;
+  }
+
+  /**
+   * Finishes recordings whose draft was never completed: repairs their WAV headers and
+   * fills in the duration. Returns how many are still being written and need another try.
+   */
+  public recoverInterruptedRecordings(): number {
+    let pending = 0;
+    for (const rec of this.listRecordings()) {
+      if (rec.durationSec > 0 || this.sessionFolders.has(rec.folderPath)) continue;
+      try {
+        if (this.isBeingWritten(rec.folderPath)) {
+          pending++;
+          continue;
+        }
+        const { durationSec } = salvageAudio(rec.folderPath);
+        if (durationSec <= 0) continue;
+        this.saveRecording({
+          ...rec,
+          durationSec,
+          endedAt: rec.startedAt + Math.round(durationSec * 1000),
+          peaks: this.loadPeaks(rec.folderPath),
+        });
+      } catch (err) {
+        console.error('Could not recover recording:', err);
+      }
+    }
+    return pending;
+  }
+
   /** Rebuild meta.json for a folder that has audio but no usable metadata. */
   private recoverRecording(folderPath: string): RecordingRecord | null {
     const match = FOLDER_PATTERN.exec(path.basename(folderPath));
     if (!match || this.sessionFolders.has(folderPath)) return null;
 
-    // Another process may still be writing or mixing this one
-    const lastWrite = Math.max(
-      ...fs.readdirSync(folderPath).map((name) => fs.statSync(path.join(folderPath, name)).mtimeMs),
-      0
-    );
-    if (Date.now() - lastWrite < RECOVERY_IDLE_MS) return null;
+    if (this.isBeingWritten(folderPath)) return null;
 
     const audio = salvageAudio(folderPath);
     if (!audio.hasMixed && !audio.hasSystem && !audio.hasMic) return null;

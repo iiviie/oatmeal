@@ -7,6 +7,7 @@ import type { AppSettings, AppStateSnapshot, RecordingRecord } from '../shared/t
 const h = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   windows: 0,
+  requests: [] as string[],
   userData: '',
   home: '',
 }));
@@ -69,6 +70,16 @@ vi.mock('electron', () => {
 });
 vi.mock('../electron/trayIcon', () => ({ createTrayIcon: vi.fn() }));
 // Nothing real may run or reach the network
+vi.mock('https', async () => {
+  const { EventEmitter } = await import('events');
+  const get = (url: unknown) => {
+    h.requests.push(String(url));
+    const req = Object.assign(new EventEmitter(), { setTimeout: vi.fn(), destroy: vi.fn() });
+    setImmediate(() => req.emit('error', new Error('getaddrinfo ENOTFOUND github.com')));
+    return req;
+  };
+  return { default: { get }, get };
+});
 vi.mock('child_process', async (original) => {
   const { EventEmitter } = await import('events');
   const { PassThrough } = await import('stream');
@@ -191,6 +202,16 @@ describe('first open on a clean Mac', () => {
     expect(state.recordings).toEqual([]);
   });
 
+  it('does not install Rumble for someone who chose Whisper', async () => {
+    await openApp();
+    await call('update-settings', { transcriptionProvider: 'local-whisper' });
+    await call('prepare-transcription');
+    const { transcriptionSetup } = await call<AppStateSnapshot>('get-state');
+    // whisper-cli is missing here, so setup must say so instead of reporting another engine
+    expect(transcriptionSetup?.stage).toBe('error');
+    expect(transcriptionSetup?.error).toMatch(/whisper/i);
+  });
+
   it('answers a transcription request with an error state, never a crash', async () => {
     const { settings } = await openApp();
     const folderPath = path.join(settings.recordingsDir, '2026-01-01_10-00-00_first_abcdef');
@@ -224,7 +245,9 @@ describe('first open on a clean Mac', () => {
     };
     fs.writeFileSync(path.join(folderPath, 'meta.json'), JSON.stringify(record));
 
+    h.requests.length = 0;
     await call('transcribe-recording', 'first');
+    console.log('REQ', JSON.stringify(h.requests));
     const after = await call<AppStateSnapshot>('get-state');
     const job = after.activeTranscriptions.first;
     expect(job?.status).toBe('error');

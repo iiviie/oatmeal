@@ -33,6 +33,12 @@ import {
   WatcherStatus,
 } from '../shared/types';
 import { inspectBrowsersForMeet, resetBrowserDenials } from './browserInspector';
+import {
+  isInsideDir,
+  parseByteRange,
+  resolveMediaFile,
+  sanitizeSettingsPatch,
+} from './ipcGuards';
 import { MeetingDetector, NativeSnapshot } from './meetingDetector';
 import {
   getNotesAgentAvailability,
@@ -203,40 +209,19 @@ class OatmealApp {
   private registerMediaProtocol(): void {
     protocol.handle('oatmeal-media', async (request) => {
       try {
-        const url = new URL(request.url);
-        const filePath = decodeURIComponent(url.searchParams.get('path') || '');
-        if (!filePath || !fs.existsSync(filePath)) {
-          return new Response('Not found', { status: 404 });
+        const media = resolveMediaFile(request.url, this.storage.getSettings().recordingsDir);
+        if (!media) return new Response('Not found', { status: 404 });
+        const { filePath: resolved, contentType, size: fileSize } = media;
+
+        const range = parseByteRange(request.headers.get('range'), fileSize);
+        if (range === 'unsatisfiable') {
+          return new Response(null, {
+            status: 416,
+            headers: { 'Content-Range': `bytes */${fileSize}` },
+          });
         }
-
-        // Only serve files inside recordingsDir
-        const recordingsDir = path.resolve(this.storage.getSettings().recordingsDir);
-        const resolved = path.resolve(filePath);
-        if (!resolved.startsWith(recordingsDir + path.sep)) {
-          return new Response('Forbidden', { status: 403 });
-        }
-
-        const stat = fs.statSync(resolved);
-        const fileSize = stat.size;
-        const rangeHeader = request.headers.get('range');
-        const ext = path.extname(resolved).toLowerCase();
-        const contentType = ext === '.m4a' ? 'audio/mp4' : 'audio/wav';
-
-        if (rangeHeader) {
-          const match = /bytes=(\d*)-(\d*)/.exec(rangeHeader);
-          let start = match && match[1] ? parseInt(match[1], 10) : 0;
-          let end = match && match[2] ? Math.min(parseInt(match[2], 10), fileSize - 1) : fileSize - 1;
-          if (match && !match[1] && match[2]) {
-            // "bytes=-N" means the last N bytes
-            start = Math.max(0, fileSize - parseInt(match[2], 10));
-            end = fileSize - 1;
-          }
-          if (start > end) {
-            return new Response(null, {
-              status: 416,
-              headers: { 'Content-Range': `bytes */${fileSize}` },
-            });
-          }
+        if (range) {
+          const { start, end } = range;
           const chunkSize = end - start + 1;
           const nodeStream = fs.createReadStream(resolved, { start, end });
           const webStream = Readable.toWeb(nodeStream) as ReadableStream;
@@ -1383,7 +1368,9 @@ class OatmealApp {
     });
 
     ipcMain.handle('oatmeal:reveal-in-finder', (_e, targetPath: string) => {
-      shell.showItemInFolder(targetPath);
+      if (isInsideDir(this.storage.getSettings().recordingsDir, targetPath)) {
+        shell.showItemInFolder(targetPath);
+      }
     });
 
     ipcMain.handle('oatmeal:open-recordings-folder', () => {
@@ -1392,7 +1379,8 @@ class OatmealApp {
       void shell.openPath(dir);
     });
 
-    ipcMain.handle('oatmeal:update-settings', (_e, patch: Partial<AppSettings>) => {
+    ipcMain.handle('oatmeal:update-settings', (_e, rawPatch: Partial<AppSettings>) => {
+      const patch = sanitizeSettingsPatch(rawPatch);
       const updated = this.storage.updateSettings(patch);
       if (patch.watcherEnabled === false) {
         this.detector.reset();

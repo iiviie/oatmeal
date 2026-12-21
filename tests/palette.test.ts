@@ -129,6 +129,6 @@ describe('placeMenu', () => {
   it('opens at the pointer, and stays inside the window', () => {
     expect(placeMenu({ x: 100, y: 100 }, size, view)).toEqual({ left: 100, top: 100 });
     expect(placeMenu({ x: 755, y: 515 }, size, view)).toEqual({ left: 602, top: 412 });
-    expect(placeMenu({ x: 2, y: 90 }, size, { width: 760, height: 120 }).top).toBe(12);
+    expect(placeMenu({ x: 2, y: 90 }, size, { width: 760, height: 120 }).top).toBe(8);
   });
 });

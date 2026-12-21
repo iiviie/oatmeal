@@ -62,7 +62,6 @@ const SettingInput: React.FC<SettingInputProps> = ({
   }, [value]);
 
   const commit = () => {
-    if (!dirtyRef.current) return;
     dirtyRef.current = false;
     const next = draft.trim();
     if (next !== draft) setDraft(next);
@@ -264,7 +263,9 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                 </div>
 
                 <div className={`sheet-row ${!settings.watcherEnabled ? 'disabled' : ''}`}>
-                  <span className="sheet-label">{Math.max(3, settings.countdownSeconds || 5)}-second auto-record alert</span>
+                  <span className="sheet-label">
+                    {Math.max(3, settings.countdownSeconds || 5)}-second auto-record alert
+                  </span>
                   <button
                     type="button"
                     role="switch"

@@ -50,6 +50,17 @@ export function describeTranscription(
   }
 
   const isRumble = settings.transcriptionProvider === 'local-rumble';
+  const noWhisper = !model.whisperCliAvailable;
+  if ((isRumble && model.appleSilicon === false && noWhisper) || (!isRumble && noWhisper)) {
+    return {
+      why,
+      status: isRumble ? 'Not available on Intel' : 'Whisper is not installed',
+      warn: true,
+      help: `${isRumble ? 'The default speech model needs an Apple Silicon Mac. ' : ''}Whisper needs the free whisper-cpp tool: with Homebrew, run “brew install whisper-cpp”. You can also choose another engine in Settings. Recording works either way.`,
+      action: 'settings',
+      actionLabel: 'Settings',
+    };
+  }
   if (isRumble && model.appleSilicon === false) {
     return {
       why,
@@ -74,7 +85,7 @@ export function describeTranscription(
   const installed = isRumble
     ? model.rumbleVenvReady && model.rumbleModelCached
     : model.whisperCliAvailable && model.modelDownloaded;
-  if (setup?.stage !== 'error' && (installed || setup?.stage === 'ready')) {
+  if (installed) {
     return { why: `${why} It runs on this Mac.`, status: 'Ready', ok: true };
   }
 
@@ -171,7 +182,7 @@ export function describeNotes(settings: AppSettings, agents: NotesAgentAvailabil
   return {
     why: byHand,
     status: provider === 'auto' ? 'Automatic: none found' : `${info[provider].name} not found`,
-    help: 'Optional. Install and sign in to the Codex or Claude command-line app to have notes written for you.',
+    help: 'Install and sign in to the Codex or Claude command-line app to have notes written for you.',
     action: 'recheck',
     actionLabel: 'Check again',
   };

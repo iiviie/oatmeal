@@ -1,13 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { FileText, SlidersHorizontal } from 'lucide-react';
+import { Settings, Square } from 'lucide-react';
 import { ActiveRecordingState, RecordingRecord, WatcherStatus } from '@shared/types';
 import {
   formatClock,
   formatDurationShort,
   formatSidebarTime,
+  getSourceLabel,
   groupRecordingsByDate,
 } from '../utils/format';
-import { SourceIcon } from './SourceIcon';
 
 const RecordingRow = React.memo<{
   rec: RecordingRecord;
@@ -20,20 +20,11 @@ const RecordingRow = React.memo<{
       type="button"
       className={`meeting-row ${selected ? 'selected' : ''}`}
       aria-current={selected || undefined}
+      title={`${getSourceLabel(rec.source)} · ${formatDurationShort(rec.durationSec)}`}
       onClick={() => onSelect(rec.id)}
     >
-      <div className="meeting-row-title">
-        <span className="meeting-row-title-text">{rec.title || 'Untitled meeting'}</span>
-      </div>
-      <div className="meeting-row-meta">
-        <SourceIcon source={rec.source} size={12} />
-        <span className="tabular">{formatSidebarTime(rec.startedAt)}</span>
-        <span className="meta-sep">·</span>
-        <span className="tabular">{formatDurationShort(rec.durationSec)}</span>
-        {rec.notes?.markdown?.trim() && (
-          <FileText size={12} strokeWidth={1.75} className="row-notes-mark" aria-label="Has notes" />
-        )}
-      </div>
+      <span className="meeting-row-title">{rec.title || 'Untitled meeting'}</span>
+      <span className="meeting-row-time tabular">{formatSidebarTime(rec.startedAt)}</span>
     </button>
   ),
   // Every state broadcast delivers fresh copies, so compare what the row shows.
@@ -43,7 +34,6 @@ const RecordingRow = React.memo<{
     a.rec.source === b.rec.source &&
     a.rec.startedAt === b.rec.startedAt &&
     a.rec.durationSec === b.rec.durationSec &&
-    Boolean(a.rec.notes?.markdown?.trim()) === Boolean(b.rec.notes?.markdown?.trim()) &&
     a.selected === b.selected &&
     a.dayKey === b.dayKey &&
     a.onSelect === b.onSelect
@@ -92,40 +82,43 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const groups = useMemo(() => groupRecordingsByDate(recordings), [recordings, dayKey]);
   const hasTodayGroup = groups.some((g) => g.label === 'Today');
 
-  const statusMeta = (() => {
-    if (watcher.state === 'recording') {
-      return { dot: 'crimson', label: 'Recording', cls: 'recording' };
-    }
-    if (watcher.state === 'needs-permission') {
-      return { dot: 'amber', label: 'Needs permission', cls: 'attention' };
-    }
-    if (watcher.state === 'paused') {
-      return { dot: 'muted', label: 'Detection off', cls: '' };
-    }
-    return { dot: 'sage', label: 'Listening for calls', cls: '' };
-  })();
+  const status =
+    watcher.state === 'needs-permission'
+      ? { label: 'Needs permission', attention: true }
+      : watcher.state === 'paused'
+        ? { label: 'Detection off', attention: false }
+        : null;
+
+  const liveRow = activeRecording && (
+    <button
+      type="button"
+      className={`meeting-row ${selectedId === activeRecording.id ? 'selected' : ''}`}
+      onClick={() => onSelect(activeRecording.id)}
+    >
+      <span className="record-dot pulsing" />
+      <span className="meeting-row-title">{activeRecording.title || 'Untitled recording'}</span>
+      <span className="meeting-row-time tabular">{formatClock(activeRecording.elapsedSec)}</span>
+    </button>
+  );
 
   return (
     <aside className="sidebar">
       <div className="sidebar-top">
         <button
           type="button"
-          className={`record-pill ${activeRecording ? 'is-recording' : ''}`}
+          className="btn"
           onClick={(e) => {
             e.currentTarget.blur();
             onToggleRecord();
           }}
-          title={activeRecording ? 'Stop recording (⌘R)' : 'Start manual recording (⌘R)'}
+          title={activeRecording ? 'Stop recording (⌘R)' : 'Start recording (⌘R)'}
         >
-          <span className={`record-dot ${activeRecording ? 'pulsing' : ''}`} />
           {activeRecording ? (
-            <>
-              <span className="tabular">{formatClock(activeRecording.elapsedSec)}</span>
-              <span>Stop</span>
-            </>
+            <Square size={10} fill="currentColor" strokeWidth={0} />
           ) : (
-            <span>Record</span>
+            <span className="record-dot" />
           )}
+          {activeRecording ? 'Stop' : 'Record'}
         </button>
       </div>
 
@@ -133,6 +126,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="sidebar-search">
           <input
             id="recording-search"
+            className="field"
             type="search"
             value={query}
             placeholder="Search"
@@ -151,63 +145,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
       )}
 
       <div className="sidebar-list">
-        {recordings.length === 0 && !activeRecording && showSearch ? (
-          <div className="sidebar-empty" role="status">
-            No matches
-          </div>
-        ) : recordings.length === 0 && !activeRecording ? (
-          <div className="sidebar-empty">No recordings yet</div>
-        ) : (
+        {activeRecording && !hasTodayGroup && (
           <>
-            {activeRecording && !hasTodayGroup && (
-              <>
-                <div className="group-label">Today</div>
-                <button
-                  type="button"
-                  className={`meeting-row live-row ${selectedId === activeRecording.id ? 'selected' : ''}`}
-                  onClick={() => onSelect(activeRecording.id)}
-                >
-                  <div className="meeting-row-title">
-                    <span className="record-dot pulsing" />
-                    <span className="meeting-row-title-text">
-                      {activeRecording.title || 'Untitled recording'}
-                    </span>
-                  </div>
-                  <div className="meeting-row-meta">
-                    <SourceIcon source={activeRecording.source} size={12} />
-                    <span className="live-meta tabular">
-                      {formatClock(activeRecording.elapsedSec)}
-                    </span>
-                  </div>
-                </button>
-              </>
-            )}
+            <div className="group-label">Today</div>
+            {liveRow}
+          </>
+        )}
 
-            {groups.map((group) => (
+        {groups.map((group) => (
               <React.Fragment key={group.label}>
                 <div className="group-label">{group.label}</div>
 
-                {group.label === 'Today' && activeRecording && (
-                  <button
-                    type="button"
-                    className={`meeting-row live-row ${selectedId === activeRecording.id ? 'selected' : ''}`}
-                    onClick={() => onSelect(activeRecording.id)}
-                  >
-                    <div className="meeting-row-title">
-                      <span className="record-dot pulsing" />
-                      <span className="meeting-row-title-text">
-                        {activeRecording.title || 'Untitled recording'}
-                      </span>
-                    </div>
-                    <div className="meeting-row-meta">
-                      <SourceIcon source={activeRecording.source} size={12} />
-                      <span className="live-meta tabular">
-                        {formatClock(activeRecording.elapsedSec)}
-                      </span>
-                    </div>
-                  </button>
-                )}
-
+                {group.label === 'Today' && liveRow}
                 {group.items.map((rec) => (
                   <RecordingRow
                     key={rec.id}
@@ -219,30 +168,30 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 ))}
               </React.Fragment>
             ))}
-            {recordings.length === 0 && showSearch && (
-              <div className="group-label" role="status">
-                No matches
-              </div>
-            )}
-          </>
+        {recordings.length === 0 && (showSearch || !activeRecording) && (
+          <div className={showSearch ? 'group-label' : 'sr-only'} role="status">
+            {showSearch ? 'No matches' : 'No recordings yet'}
+          </div>
         )}
       </div>
 
       <div className="sidebar-footer">
         <button
           type="button"
-          className={`watcher-trigger ${settingsOpen ? 'open' : ''}`}
+          className={`settings-btn ${settingsOpen ? 'open' : ''}`}
           onClick={(e) => {
             e.currentTarget.blur();
             onToggleSettings();
           }}
           title="Settings (⌘,)"
         >
-          <span className="watcher-left">
-            <span className={`status-dot ${statusMeta.dot}`} />
-            <span className={`watcher-label ${statusMeta.cls}`}>{statusMeta.label}</span>
-          </span>
-          <SlidersHorizontal size={13.5} strokeWidth={1.75} className="watcher-gear" />
+          <Settings size={15} strokeWidth={1.75} />
+          <span>Settings</span>
+          {status && (
+            <span className={`settings-status ${status.attention ? 'attention' : ''}`}>
+              {status.label}
+            </span>
+          )}
         </button>
       </div>
     </aside>

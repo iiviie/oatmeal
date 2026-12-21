@@ -1,5 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AudioLines, Check, Copy, FolderOpen, Pencil, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
+import {
+  AudioLines,
+  Check,
+  Copy,
+  Ellipsis,
+  FolderOpen,
+  Pencil,
+  RefreshCw,
+  Trash2,
+  type LucideIcon,
+} from 'lucide-react';
 import { AppSettings, AppStateSnapshot, RecordingRecord } from '@shared/types';
 import { AudioPlayerCard } from './components/AudioPlayerCard';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -8,7 +18,6 @@ import { clearNotesDraft, describeMissingAgent, NotesPanel } from './components/
 import { SettingsPopover } from './components/SettingsPopover';
 import { SetupScreen } from './components/SetupScreen';
 import { Sidebar } from './components/Sidebar';
-import { SourceIcon } from './components/SourceIcon';
 import { TranscriptPanel } from './components/TranscriptPanel';
 import {
   filterRecordings,
@@ -24,6 +33,7 @@ export const App: React.FC = () => {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
   const [playbackTimeSec, setPlaybackTimeSec] = useState(0);
   const [detailTab, setDetailTab] = useState<'notes' | 'transcript'>('notes');
@@ -39,7 +49,6 @@ export const App: React.FC = () => {
   const [errorText, setErrorText] = useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [setupHidden, setSetupHidden] = useState(false);
-  const [setupReopened, setSetupReopened] = useState(false);
   const queryRef = useRef('');
   queryRef.current = query;
   const latestStateRef = useRef<AppStateSnapshot | null>(null);
@@ -131,10 +140,10 @@ export const App: React.FC = () => {
   const showSetup =
     state !== null &&
     !isViewingLive &&
-    (setupReopened || (state.settings.setupCompleted !== true && !setupHidden));
+    state.settings.setupCompleted !== true &&
+    !setupHidden;
 
   const hideSetup = useCallback(() => {
-    setSetupReopened(false);
     setSetupHidden(true);
   }, []);
 
@@ -346,7 +355,7 @@ export const App: React.FC = () => {
               <p className="empty-body">{errorText}</p>
               <button
                 type="button"
-                className="empty-cta"
+                className="btn primary"
                 onClick={() => {
                   setErrorText(null);
                   setLoadAttempt((n) => n + 1);
@@ -380,6 +389,105 @@ export const App: React.FC = () => {
 
   const prepareTranscription = window.oatmeal.prepareTranscription;
 
+  const detail = (() => {
+    if (!selectedRecording || isViewingLive) return null;
+    const { id, folderPath, notes, transcript } = selectedRecording;
+    const progress = state.activeTranscriptions[id];
+    const notesJob = state.activeNotesJobs[id];
+    const isTranscribing =
+      Boolean(progress) && progress.status !== 'done' && progress.status !== 'error';
+    const notesIdle = !editingNotes && notesJob?.status !== 'generating';
+    const hasNotes = Boolean(notes?.markdown?.trim());
+    const segments = transcript?.segments ?? [];
+    const onNotes = detailTab === 'notes';
+
+    const menu: Array<{
+      label: string;
+      hint?: string;
+      icon: LucideIcon;
+      danger?: boolean;
+      run: () => void;
+    }> = [];
+    if (
+      notesIdle &&
+      hasNotes &&
+      segments.length > 0 &&
+      !describeMissingAgent(state.settings, state.notesAgents)
+    ) {
+      menu.push({
+        label: 'Write notes again',
+        icon: RefreshCw,
+        run: () => void attempt(window.oatmeal.generateNotes(id), 'Could not generate notes.'),
+      });
+    }
+    if (!isTranscribing) {
+      menu.push({
+        label: transcript ? 'Transcribe again' : 'Transcribe',
+        hint: transcript ? `Last used ${transcript.modelLabel}` : undefined,
+        icon: AudioLines,
+        run: () => {
+          setEditingNotes(false);
+          setDetailTab('transcript');
+          void attempt(
+            window.oatmeal.transcribeRecording(id),
+            'Could not transcribe this recording.'
+          );
+        },
+      });
+    }
+    menu.push(
+      {
+        label: 'Show in Finder',
+        hint: '⌘⇧F',
+        icon: FolderOpen,
+        run: () => void attempt(window.oatmeal.revealInFinder(folderPath), 'Could not open Finder.'),
+      },
+      {
+        label: 'Delete',
+        hint: '⌘⌫',
+        icon: Trash2,
+        danger: true,
+        run: () => setConfirmDeleteOpen(true),
+      }
+    );
+
+    return {
+      progress,
+      notesJob,
+      menu,
+      canCopy: onNotes ? hasNotes && notesIdle : segments.length > 0,
+      canEdit: onNotes && hasNotes && notesIdle,
+      copy: async () => {
+        await navigator.clipboard.writeText(
+          onNotes
+            ? notes!.markdown
+            : segments
+                .map(
+                  (s) =>
+                    `[${formatClock(s.startSec)}] ${s.speaker === 'you' ? 'You' : 'Them'}: ${s.text}`
+                )
+                .join('\n')
+        );
+        setCopiedContent(true);
+        setTimeout(() => setCopiedContent(false), 1800);
+      },
+    };
+  })();
+
+  const onMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    if (e.key === 'Escape' || e.key === 'Tab') {
+      e.preventDefault();
+      setMenuOpen(false);
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const items = Array.from(e.currentTarget.querySelectorAll('button'));
+      const at = items.indexOf(document.activeElement as HTMLButtonElement);
+      const step = e.key === 'ArrowDown' ? 1 : -1;
+      items[(at + step + items.length) % items.length]?.focus();
+    }
+  };
+
   return (
     <div className="app-shell">
       <Sidebar
@@ -395,96 +503,160 @@ export const App: React.FC = () => {
         settingsOpen={settingsOpen}
         onToggleSettings={() => {
           setConfirmDeleteOpen(false);
+          setMenuOpen(false);
           setSettingsOpen((v) => !v);
         }}
       />
 
       <main className="detail-pane">
-        <div className="detail-topbar">
-          {selectedRecording && !isViewingLive && (
-            <>
-              <button
-                type="button"
-                className="topbar-action"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  void attempt(
-                    window.oatmeal.revealInFinder(selectedRecording.folderPath),
-                    'Could not open Finder.'
-                  );
-                }}
-                title="Show in Finder (⌘⇧F)"
-                aria-label="Show in Finder"
-              >
-                <FolderOpen size={15} strokeWidth={1.75} />
-              </button>
+        <div className="topbar">
+          {detail && (
+            <div className="column">
+              <div className="segmented" role="tablist" aria-label="Meeting">
+                {(['notes', 'transcript'] as const).map((tab) => (
+                  <button
+                    key={tab}
+                    type="button"
+                    role="tab"
+                    aria-selected={detailTab === tab}
+                    className={`seg ${detailTab === tab ? 'active' : ''}`}
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      if (tab === 'transcript') setEditingNotes(false);
+                      setDetailTab(tab);
+                    }}
+                  >
+                    {tab === 'notes' ? 'Notes' : 'Transcript'}
+                  </button>
+                ))}
+              </div>
 
-              <button
-                type="button"
-                className="topbar-action danger"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  setConfirmDeleteOpen((v) => !v);
-                }}
-                title="Delete recording (⌘⌫)"
-                aria-label="Delete recording"
-              >
-                <Trash2 size={15} strokeWidth={1.75} />
-              </button>
-            </>
+              <div className="topbar-actions">
+                {detail.canCopy && (
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      void attempt(detail.copy(), 'Could not copy.');
+                    }}
+                    title={`Copy ${detailTab}`}
+                    aria-label={copiedContent ? 'Copied' : `Copy ${detailTab}`}
+                  >
+                    {copiedContent ? (
+                      <Check size={15} strokeWidth={1.75} />
+                    ) : (
+                      <Copy size={15} strokeWidth={1.75} />
+                    )}
+                  </button>
+                )}
+                {detail.canEdit && (
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      setEditingNotes(true);
+                    }}
+                    title="Edit notes"
+                    aria-label="Edit notes"
+                  >
+                    <Pencil size={15} strokeWidth={1.75} />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => {
+                    setConfirmDeleteOpen(false);
+                    setMenuOpen((v) => !v);
+                  }}
+                  title="More"
+                  aria-label="More"
+                  aria-haspopup="menu"
+                  aria-expanded={menuOpen}
+                >
+                  <Ellipsis size={16} strokeWidth={1.75} />
+                </button>
+              </div>
+            </div>
           )}
         </div>
+
+        {menuOpen && detail && (
+          <>
+            <div className="popover-backdrop" onClick={() => setMenuOpen(false)} />
+            <div className="popover-anchor">
+              <div className="popover" role="menu" aria-label="Meeting actions" onKeyDown={onMenuKeyDown}>
+                {detail.menu.map((item, i) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    role="menuitem"
+                    autoFocus={i === 0}
+                    className={`menu-item ${item.danger ? 'danger' : ''}`}
+                    title={item.hint}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      item.run();
+                    }}
+                  >
+                    <item.icon size={15} strokeWidth={1.75} />
+                    <span>{item.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </>
+        )}
 
         {confirmDeleteOpen && selectedRecording && (
           <>
             <div className="popover-backdrop" onClick={() => setConfirmDeleteOpen(false)} />
-            <div className="delete-popover" role="dialog" aria-modal="true" aria-label="Confirm delete">
-              <div className="delete-popover-title">Delete this meeting?</div>
-              <div className="delete-popover-sub">It moves to the Trash.</div>
-              <div className="delete-popover-actions">
-                <button
-                  type="button"
-                  className="btn-ghost"
-                  autoFocus
-                  onClick={() => setConfirmDeleteOpen(false)}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  className="btn-danger"
-                  onClick={() => void handleDelete()}
-                >
-                  Delete
-                </button>
+            <div className="popover-anchor">
+              <div className="popover confirm" role="dialog" aria-modal="true" aria-label="Confirm delete">
+                <div>Move this meeting to the Trash?</div>
+                <div className="confirm-actions">
+                  <button
+                    type="button"
+                    className="btn"
+                    autoFocus
+                    onClick={() => setConfirmDeleteOpen(false)}
+                  >
+                    Cancel
+                  </button>
+                  <button type="button" className="btn danger" onClick={() => void handleDelete()}>
+                    Delete
+                  </button>
+                </div>
               </div>
             </div>
           </>
         )}
 
         {errorText && (
-          <div className="inline-perm-banner" role="alert">
-            <span>{errorText}</span>
-            <button type="button" className="inline-perm-link" onClick={() => setErrorText(null)}>
-              Dismiss
-            </button>
+          <div className="column">
+            <div className="banner" role="alert">
+              <span>{errorText}</span>
+              <button type="button" className="btn" onClick={() => setErrorText(null)}>
+                Dismiss
+              </button>
+            </div>
           </div>
         )}
 
         {permNeedsAttention && !showSetup && (
-          <div className="inline-perm-banner">
-            <span>
-              {state.permissions.microphone === 'denied'
-                ? 'Microphone is off, so your voice is not recorded.'
-                : 'System audio is off, so only you are recorded.'}
-            </span>
-            <button
-              type="button"
-              className="inline-perm-link"
-              onClick={() => setSettingsOpen(true)}
-            >
-              Fix
-            </button>
+          <div className="column">
+            <div className="banner">
+              <span>
+                {state.permissions.microphone === 'denied'
+                  ? 'Your microphone is off, so you are not being recorded.'
+                  : 'System audio is off, so only you are recorded.'}
+              </span>
+              <button type="button" className="btn" onClick={() => setSettingsOpen(true)}>
+                Fix
+              </button>
+            </div>
           </div>
         )}
 
@@ -520,8 +692,8 @@ export const App: React.FC = () => {
         ) : selectedRecording ? (
           <>
           <div className="detail-scroll">
-            <div className="detail-column">
-              <header className="detail-header">
+            <div className="column">
+              <header>
                 <input
                   ref={titleInputRef}
                   type="text"
@@ -542,243 +714,60 @@ export const App: React.FC = () => {
                   }}
                 />
 
-                <div className="detail-meta tabular">
-                  <SourceIcon source={selectedRecording.source} size={13} />
-                  <span>{getSourceLabel(selectedRecording.source)}</span>
-                  <span className="meta-sep">·</span>
-                  <span>{formatDayTime(selectedRecording.startedAt)}</span>
-                  <span className="meta-sep">·</span>
-                  <span>{formatDurationShort(selectedRecording.durationSec)}</span>
-                </div>
+                <p className="detail-meta tabular" title={getSourceLabel(selectedRecording.source)}>
+                  {formatDayTime(selectedRecording.startedAt)} ·{' '}
+                  {formatDurationShort(selectedRecording.durationSec)}
+                </p>
               </header>
 
-              {(() => {
-                const progress = state.activeTranscriptions[selectedRecording.id];
-                const notesJob = state.activeNotesJobs[selectedRecording.id];
-                const isBusy =
-                  Boolean(progress) &&
-                  progress.status !== 'done' &&
-                  progress.status !== 'error';
-                const isGeneratingNotes = notesJob?.status === 'generating';
-                const setupStage = state.transcriptionSetup?.stage;
-                const isSettingUp =
-                  setupStage === 'installing-runtime' || setupStage === 'downloading-model';
-                const hasNotes = Boolean(selectedRecording.notes?.markdown?.trim());
-                const segCount = selectedRecording.transcript?.segments?.length ?? 0;
-
-                const handleCopyActive = async () => {
-                  if (detailTab === 'notes' && hasNotes) {
-                    await navigator.clipboard.writeText(selectedRecording.notes!.markdown);
-                  } else if (detailTab === 'transcript' && segCount > 0) {
-                    const text = selectedRecording.transcript!.segments
-                      .map(
-                        (s) =>
-                          `[${formatClock(s.startSec)}] ${s.speaker === 'you' ? 'You' : 'Them'}: ${s.text}`
+              <ErrorBoundary
+                resetKey={`${selectedRecording.id}-${detailTab}`}
+                message="This content could not be shown. The files are still on disk."
+              >
+                {detailTab === 'notes' ? (
+                  <NotesPanel
+                    recording={selectedRecording}
+                    notesJob={detail!.notesJob}
+                    agentSettings={state.settings}
+                    notesAgents={state.notesAgents}
+                    onGetPrompt={
+                      window.oatmeal.getNotesPrompt
+                        ? () => window.oatmeal.getNotesPrompt!(selectedRecording.id)
+                        : undefined
+                    }
+                    editing={editingNotes}
+                    onSetEditing={setEditingNotes}
+                    onSaveNotes={async (md) => {
+                      if (!(await window.oatmeal.saveNotes(selectedRecording.id, md))) {
+                        throw new Error('Recording not found.');
+                      }
+                    }}
+                    onGenerateNotes={() =>
+                      void attempt(
+                        window.oatmeal.generateNotes(selectedRecording.id),
+                        'Could not generate notes.'
                       )
-                      .join('\n');
-                    await navigator.clipboard.writeText(text);
-                  } else {
-                    return;
-                  }
-                  setCopiedContent(true);
-                  setTimeout(() => setCopiedContent(false), 1800);
-                };
-
-                return (
-                  <section className="content-section">
-                    <div className="content-bar">
-                      <div className="content-tabs" role="tablist">
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-selected={detailTab === 'notes'}
-                          className={`content-tab ${detailTab === 'notes' ? 'active' : ''}`}
-                          onClick={(e) => {
-                            e.currentTarget.blur();
-                            setDetailTab('notes');
-                          }}
-                        >
-                          <span>Notes</span>
-                        </button>
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-selected={detailTab === 'transcript'}
-                          className={`content-tab ${detailTab === 'transcript' ? 'active' : ''}`}
-                          onClick={(e) => {
-                            e.currentTarget.blur();
-                            setEditingNotes(false);
-                            setDetailTab('transcript');
-                          }}
-                        >
-                          <span>Transcript</span>
-                        </button>
-                      </div>
-
-                      <div className="transcript-head-actions">
-                        {detailTab === 'notes' ? (
-                          <>
-                            {hasNotes && !editingNotes && !isGeneratingNotes && (
-                              <button
-                                type="button"
-                                className="transcript-action-btn"
-                                onClick={(e) => {
-                                  e.currentTarget.blur();
-                                  void attempt(handleCopyActive(), 'Could not copy.');
-                                }}
-                                title="Copy notes"
-                                aria-label={copiedContent ? 'Copied' : 'Copy notes'}
-                              >
-                                {copiedContent ? (
-                                  <Check size={13} strokeWidth={2} />
-                                ) : (
-                                  <Copy size={13} strokeWidth={1.75} />
-                                )}
-                              </button>
-                            )}
-                            {hasNotes &&
-                              !editingNotes &&
-                              !isGeneratingNotes &&
-                              segCount > 0 &&
-                              !describeMissingAgent(state.settings, state.notesAgents) && (
-                              <button
-                                type="button"
-                                className="transcript-action-btn"
-                                onClick={(e) => {
-                                  e.currentTarget.blur();
-                                  void attempt(
-                                    window.oatmeal.generateNotes(selectedRecording.id),
-                                    'Could not generate notes.'
-                                  );
-                                }}
-                                title="Write notes again"
-                                aria-label="Write notes again"
-                              >
-                                <RefreshCw size={12.5} strokeWidth={1.8} />
-                              </button>
-                            )}
-                            {hasNotes && !editingNotes && !isGeneratingNotes && (
-                              <button
-                                type="button"
-                                className="transcript-action-btn"
-                                onClick={(e) => {
-                                  e.currentTarget.blur();
-                                  setEditingNotes(true);
-                                }}
-                                title="Edit notes"
-                                aria-label="Edit notes"
-                              >
-                                <Pencil size={12} strokeWidth={1.8} />
-                              </button>
-                            )}
-                          </>
-                        ) : (
-                          <>
-                            {segCount > 0 && (
-                              <button
-                                type="button"
-                                className="transcript-action-btn"
-                                onClick={(e) => {
-                                  e.currentTarget.blur();
-                                  void attempt(handleCopyActive(), 'Could not copy.');
-                                }}
-                                title="Copy transcript"
-                                aria-label={copiedContent ? 'Copied' : 'Copy transcript'}
-                              >
-                                {copiedContent ? (
-                                  <Check size={13} strokeWidth={2} />
-                                ) : (
-                                  <Copy size={13} strokeWidth={1.75} />
-                                )}
-                              </button>
-                            )}
-                            {!isBusy && (selectedRecording.transcript || isSettingUp) && (
-                              <button
-                                type="button"
-                                className={`transcript-action-btn ${!selectedRecording.transcript ? 'primary' : ''}`}
-                                onClick={(e) => {
-                                  e.currentTarget.blur();
-                                  void attempt(
-                                    window.oatmeal.transcribeRecording(selectedRecording.id),
-                                    'Could not transcribe this recording.'
-                                  );
-                                }}
-                                title={
-                                  selectedRecording.transcript
-                                    ? `Transcribe again (last used ${selectedRecording.transcript.modelLabel})`
-                                    : 'Transcribe'
-                                }
-                                aria-label={selectedRecording.transcript ? 'Transcribe again' : 'Transcribe'}
-                              >
-                                {selectedRecording.transcript ? (
-                                  <>
-                                    <RefreshCw size={12.5} strokeWidth={1.8} />
-                                  </>
-                                ) : (
-                                  <>
-                                    <Sparkles size={13} strokeWidth={1.8} />
-                                    <span>Transcribe</span>
-                                  </>
-                                )}
-                              </button>
-                            )}
-                          </>
-                        )}
-                      </div>
-                    </div>
-
-                    <ErrorBoundary
-                      resetKey={`${selectedRecording.id}-${detailTab}`}
-                      message="This content could not be shown. The files are still on disk."
-                    >
-                      {detailTab === 'notes' ? (
-                        <NotesPanel
-                          recording={selectedRecording}
-                          notesJob={notesJob}
-                          agentSettings={state.settings}
-                          notesAgents={state.notesAgents}
-                          onGetPrompt={
-                            window.oatmeal.getNotesPrompt
-                              ? () => window.oatmeal.getNotesPrompt!(selectedRecording.id)
-                              : undefined
-                          }
-                          editing={editingNotes}
-                          onSetEditing={setEditingNotes}
-                          onSaveNotes={async (md) => {
-                            if (!(await window.oatmeal.saveNotes(selectedRecording.id, md))) {
-                              throw new Error('Recording not found.');
-                            }
-                          }}
-                          onGenerateNotes={() =>
-                            void attempt(
-                              window.oatmeal.generateNotes(selectedRecording.id),
-                              'Could not generate notes.'
-                            )
-                          }
-                          onOpenSettings={() => setSettingsOpen(true)}
-                          onSeekTo={handleSeekTo}
-                        />
-                      ) : (
-                        <TranscriptPanel
-                          recording={selectedRecording}
-                          progress={progress}
-                          setup={state.transcriptionSetup}
-                          currentTimeSec={playbackTimeSec}
-                          onTranscribe={() =>
-                            void attempt(
-                              window.oatmeal.transcribeRecording(selectedRecording.id),
-                              'Could not transcribe this recording.'
-                            )
-                          }
-                          onSeekTo={handleSeekTo}
-                          onOpenSettings={() => setSettingsOpen(true)}
-                          hideHeader
-                        />
-                      )}
-                    </ErrorBoundary>
-                  </section>
-                );
-              })()}
+                    }
+                    onOpenSettings={() => setSettingsOpen(true)}
+                    onSeekTo={handleSeekTo}
+                  />
+                ) : (
+                  <TranscriptPanel
+                    recording={selectedRecording}
+                    progress={detail!.progress}
+                    setup={state.transcriptionSetup}
+                    currentTimeSec={playbackTimeSec}
+                    onTranscribe={() =>
+                      void attempt(
+                        window.oatmeal.transcribeRecording(selectedRecording.id),
+                        'Could not transcribe this recording.'
+                      )
+                    }
+                    onSeekTo={handleSeekTo}
+                    onOpenSettings={() => setSettingsOpen(true)}
+                      />
+                )}
+              </ErrorBoundary>
             </div>
           </div>
 
@@ -796,9 +785,6 @@ export const App: React.FC = () => {
         ) : (
           <div className="empty-stage">
             <div className="empty-card">
-              <div className="empty-mark">
-                <AudioLines size={18} strokeWidth={1.75} />
-              </div>
               <h1 className="empty-title">
                 {state.settings.watcherEnabled
                   ? 'Ready for your next call'
@@ -813,21 +799,14 @@ export const App: React.FC = () => {
               </p>
               <button
                 type="button"
-                className="empty-cta"
+                className="btn primary"
+                title="⌘R"
                 onClick={(e) => {
                   e.currentTarget.blur();
                   void handleToggleRecord();
                 }}
               >
-                <span>Record now</span>
-                <span className="keycap">⌘R</span>
-              </button>
-              <button
-                type="button"
-                className="empty-setup-link"
-                onClick={() => setSetupReopened(true)}
-              >
-                Setup
+                Record now
               </button>
             </div>
           </div>

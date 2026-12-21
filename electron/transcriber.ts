@@ -189,6 +189,23 @@ function wavDataStart(fd: number): number {
   return 44;
 }
 
+function wavChannels(wavPath: string): number | null {
+  const head = Buffer.alloc(8192);
+  const fd = fs.openSync(wavPath, 'r');
+  try {
+    const n = fs.readSync(fd, head, 0, head.length, 0);
+    let pos = 12;
+    while (pos + 12 <= n) {
+      if (head.toString('latin1', pos, pos + 4) === 'fmt ') return head.readUInt16LE(pos + 10);
+      const size = head.readUInt32LE(pos + 4);
+      pos += 8 + size + (size % 2);
+    }
+    return null;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /**
  * Inspects a 16-bit PCM WAV file using 100ms RMS windows to determine if it contains
  * sustained audible speech/audio (ignoring brief single-sample clicks or digital noise).
@@ -338,7 +355,18 @@ export async function convertTo16kMonoWav(
     await runTool(
       'Audio preparation',
       '/usr/bin/afconvert',
-      ['-f', 'WAVE', '-d', 'LEI16@16000', '-c', '1', '--mix', inputWav, outputWav],
+      // afconvert rejects --mix (-50) when there is only one channel to mix
+      [
+        '-f',
+        'WAVE',
+        '-d',
+        'LEI16@16000',
+        '-c',
+        '1',
+        ...(wavChannels(inputWav) === 1 ? [] : ['--mix']),
+        inputWav,
+        outputWav,
+      ],
       600000
     );
     return;

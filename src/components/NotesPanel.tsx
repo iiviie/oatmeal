@@ -1,5 +1,4 @@
 import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
-import { Check, Copy, FileText, Sparkles } from 'lucide-react';
 import {
   AppSettings,
   NotesAgentAvailability,
@@ -424,16 +423,16 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
   const promptTitle = 'Copies the notes prompt with the full transcript, to paste into any AI chat';
 
   const jobErrorCard = (fallback: string) => (
-    <div className="transcript-error-card" role="alert" style={{ marginBottom: 14 }}>
-      <div className="transcript-error-msg">{notesJob?.error || fallback}</div>
-      <div className="transcript-error-actions">
-        <button type="button" className="subtle-chip-btn" onClick={onGenerateNotes}>
+    <div className="panel-note error" role="alert">
+      <div>{notesJob?.error || fallback}</div>
+      <div className="button-row">
+        <button type="button" className="btn" onClick={onGenerateNotes}>
           Try again
         </button>
         {canCopyPrompt && (
           <button
             type="button"
-            className="subtle-chip-btn"
+            className="btn"
             title={promptTitle}
             onClick={() => void copyPrompt()}
           >
@@ -441,12 +440,12 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
           </button>
         )}
         {!markdown.trim() && (
-          <button type="button" className="subtle-chip-btn" onClick={() => onSetEditing(true)}>
+          <button type="button" className="btn" onClick={() => onSetEditing(true)}>
             Write notes
           </button>
         )}
-        <button type="button" className="subtle-chip-btn" onClick={onOpenSettings}>
-          Notes settings
+        <button type="button" className="btn" onClick={onOpenSettings}>
+          Settings
         </button>
       </div>
     </div>
@@ -521,18 +520,18 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
   const notices = (
     <>
       {errorMessage && (
-        <div className="transcript-error-card" role="alert" style={{ marginBottom: 14 }}>
-          <div className="transcript-error-msg">{errorMessage}</div>
+        <div className="panel-note error" role="alert">
+          <div>{errorMessage}</div>
         </div>
       )}
       {!editing && hasUnsavedDraft && (
-        <div className="transcript-progress-card" style={{ marginBottom: 14 }}>
-          <div className="transcript-progress-row">
-            <span className="transcript-progress-text">You have unsaved edits to these notes.</span>
-            <button type="button" className="subtle-chip-btn" onClick={() => onSetEditing(true)}>
-              Resume editing
+        <div className="panel-note">
+          <div className="panel-note-row">
+            <span className="grow">You have unsaved edits</span>
+            <button type="button" className="btn" onClick={() => onSetEditing(true)}>
+              Resume
             </button>
-            <button type="button" className="subtle-chip-btn" onClick={discardDraft}>
+            <button type="button" className="btn" onClick={discardDraft}>
               Discard
             </button>
           </div>
@@ -545,14 +544,14 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
     return (
       <>
       {notices}
-      <div className="notes-editor-wrap">
+      <div>
         <textarea
           key={recordingId}
           aria-label="Meeting notes in Markdown"
           className="notes-textarea"
           value={draft}
           onChange={(e) => updateDraft(e.target.value)}
-          placeholder="Write notes…  [12:34] links to a moment, - [ ] adds a to-do"
+          placeholder="Write notes…"
           autoFocus
           onKeyDown={(e) => {
             if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
@@ -565,31 +564,30 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
           }}
         />
         <div className="notes-editor-bar">
-          <span className="notes-editor-hint" role="status">
-            {changedUnderneath
-              ? 'These notes changed since you started editing. Saving replaces them.'
-              : '⌘S to save'}
-          </span>
-          <div className="notes-editor-actions">
-            <button
-              type="button"
-              className="btn-ghost"
-              onClick={() => {
-                discardDraft();
-                onSetEditing(false);
-              }}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              className="notes-save-btn"
-              disabled={saving}
-              onClick={() => void saveDraft()}
-            >
-              {saving ? 'Saving…' : 'Save notes'}
-            </button>
-          </div>
+          {changedUnderneath && (
+            <span className="notes-editor-warning" role="status">
+              These notes changed. Saving replaces them.
+            </span>
+          )}
+          <button
+            type="button"
+            className="btn plain"
+            onClick={() => {
+              discardDraft();
+              onSetEditing(false);
+            }}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="btn primary"
+            title="⌘S"
+            disabled={saving}
+            onClick={() => void saveDraft()}
+          >
+            {saving ? 'Saving…' : 'Save'}
+          </button>
         </div>
       </div>
       </>
@@ -600,10 +598,10 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
     return (
       <>
       {notices}
-      <div className="transcript-progress-card" role="status">
-        <div className="transcript-progress-row">
-          <span className="transcript-spinner" />
-          <span className="transcript-progress-text">
+      <div className="panel-note" role="status">
+        <div className="panel-note-row">
+          <span className="spinner" />
+          <span className="grow">
             {notesJob?.detail || 'Generating meeting notes…'}
           </span>
         </div>
@@ -625,62 +623,44 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
     return (
       <>
       {notices}
-      <div className="transcript-empty-card">
-        <FileText size={16} strokeWidth={1.7} className="future-icon" />
-        <div className="future-title">No notes yet</div>
-        <p className="future-sub">
-          {!hasTranscript
-            ? 'Transcribe this meeting first, or write your own.'
-            : missingAgent
-              ? `${missingAgent} ${
-                  canCopyPrompt
-                    ? 'You can paste the prompt into any AI chat instead.'
-                    : 'You can write them yourself.'
-                }`
-              : 'Get a summary and action items from the transcript.'}
-        </p>
-        <div className="notes-empty-actions">
+      <div className="panel-empty">
+        <span className="sr-only">No notes yet</span>
+        {hasTranscript && missingAgent && <p className="empty-body">{missingAgent}</p>}
+        <div className="button-row">
           {hasTranscript && missingAgent && canCopyPrompt && (
             <button
               type="button"
-              className="notes-empty-btn"
+              className="btn primary"
               title={promptTitle}
               onClick={() => void copyPrompt()}
             >
-              {promptState === 'copied' ? (
-                <Check size={13} strokeWidth={2} />
-              ) : (
-                <Copy size={13} strokeWidth={1.8} />
-              )}
               <span role="status">{promptLabel}</span>
             </button>
           )}
           {hasTranscript && !missingAgent && (
             <button
               type="button"
-              className="notes-empty-btn"
+              className="btn primary"
               onClick={(e) => {
                 e.currentTarget.blur();
                 onGenerateNotes();
               }}
             >
-              <Sparkles size={13} strokeWidth={1.8} />
-              <span>Generate notes</span>
+              Generate notes
             </button>
           )}
-          <button
-            type="button"
-            className="notes-empty-secondary"
-            onClick={() => onSetEditing(true)}
-          >
+          <button type="button" className="btn" onClick={() => onSetEditing(true)}>
             Write notes
           </button>
           {hasTranscript && missingAgent && (
-            <button type="button" className="notes-empty-secondary" onClick={onOpenSettings}>
+            <button type="button" className="btn" onClick={onOpenSettings}>
               Set up an agent
             </button>
           )}
         </div>
+        {!hasTranscript && (
+          <p className="empty-body">Transcribe this meeting to generate notes from it.</p>
+        )}
       </div>
       </>
     );

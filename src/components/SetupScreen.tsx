@@ -113,7 +113,7 @@ export function describeTranscription(
   }
 
   return {
-    why: `${why} One-time download, ${size}. Runs on this Mac.`,
+    why: `One-time download, ${size}.`,
     status: lowDisk ? 'Low disk space' : 'Not downloaded',
     warn: lowDisk,
     help: diskNote ?? (canPrepare ? undefined : 'It downloads the first time you transcribe.'),
@@ -123,7 +123,7 @@ export function describeTranscription(
 }
 
 export function describeNotes(settings: AppSettings, agents: NotesAgentAvailability): RowView {
-  const byHand = 'You can still copy a prompt into any AI chat, or write notes by hand.';
+  const byHand = 'Optional. You can also copy a prompt into any AI chat.';
   const provider = settings.notesAgentProvider;
   if (provider === 'off') {
     return { why: byHand, status: 'Off', action: 'settings', actionLabel: 'Change' };
@@ -182,7 +182,7 @@ export function describeNotes(settings: AppSettings, agents: NotesAgentAvailabil
   return {
     why: byHand,
     status: provider === 'auto' ? 'Automatic: none found' : `${info[provider].name} not found`,
-    help: 'Install Codex or Claude Code to have notes written for you.',
+    help: 'Install Codex or Claude Code to have them written for you.',
     action: 'recheck',
     actionLabel: 'Check again',
   };
@@ -191,51 +191,43 @@ export function describeNotes(settings: AppSettings, agents: NotesAgentAvailabil
 const PERMISSIONS: Array<{
   kind: PermissionKind;
   title: string;
-  tag: string;
   why: string;
   help: string;
 }> = [
   {
     kind: 'microphone',
     title: 'Microphone',
-    tag: 'Required',
-    why: 'Records you.',
+    why: 'Records your voice.',
     help: 'macOS asks only once. In System Settings › Privacy & Security › Microphone, turn on Oatmeal, then come back here.',
   },
   {
     kind: 'systemAudio',
     title: 'System audio',
-    tag: 'Recommended',
-    why: 'Records everyone else.',
+    why: 'Records everyone else on the call.',
     help: 'In System Settings › Privacy & Security › Screen & System Audio Recording, turn on Oatmeal. If macOS asks, quit and reopen Oatmeal.',
   },
   {
     kind: 'automation',
     title: 'Browser access',
-    tag: 'Optional',
-    why: 'Notices when a Google Meet call is open.',
+    why: 'Optional. Notices when a Google Meet call is open.',
     help: 'Open your browser first, then try again. If you said no before, turn it on in System Settings › Privacy & Security › Automation, under Oatmeal.',
   },
 ];
 
 const SetupRow: React.FC<{
   title: string;
-  tag?: string;
   view: RowView;
   action?: RowAction;
   disabled?: boolean;
-}> = ({ title, tag, view, action, disabled }) => (
-  <li className="setup-row">
-    <div className="setup-row-main">
-      <div className="setup-row-title">
-        <span>{title}</span>
-        {tag && <span className="setup-tag">{tag}</span>}
-      </div>
-      <p className="setup-why">{view.why}</p>
-      {view.help && <p className={`setup-help ${view.warn ? 'warn' : ''}`}>{view.help}</p>}
+}> = ({ title, view, action, disabled }) => (
+  <li className="row">
+    <div>
+      <div className="setup-row-title">{title}</div>
+      <p className="row-sub">{view.why}</p>
+      {view.help && <p className={`row-sub ${view.warn ? 'warn' : ''}`}>{view.help}</p>}
       {view.busy && (
         <div
-          className="setup-progress"
+          className="progress setup-progress"
           role="progressbar"
           aria-label={`${title} progress`}
           aria-valuemin={0}
@@ -244,8 +236,8 @@ const SetupRow: React.FC<{
             view.progressPct === undefined ? undefined : Math.round(view.progressPct)
           }
         >
-          <div
-            className={`setup-progress-fill ${view.progressPct === undefined ? 'waiting' : ''}`}
+          <span
+            className={view.progressPct === undefined ? 'waiting' : undefined}
             style={
               view.progressPct === undefined
                 ? undefined
@@ -255,19 +247,19 @@ const SetupRow: React.FC<{
         </div>
       )}
     </div>
-    <div className="setup-row-side">
-      <span
-        className={`setup-status tabular ${view.ok ? 'ok' : view.warn ? 'warn' : ''}`}
-        role="status"
-      >
-        {view.ok && <Check size={13} strokeWidth={2.2} />}
-        {view.status}
-        {view.busy && view.progressPct !== undefined && ` ${Math.round(view.progressPct)}%`}
+    <div className="row-side">
+      <span className={view.ok ? 'ok-label' : view.warn ? 'warn' : undefined} role="status">
+        {view.ok && <Check size={15} strokeWidth={2} />}
+        {/* The button beside it already says as much */}
+        <span className={action && !view.warn ? 'sr-only' : 'tabular'}>
+          {view.status}
+          {view.busy && view.progressPct !== undefined && ` ${Math.round(view.progressPct)}%`}
+        </span>
       </span>
       {action && (
         <button
           type="button"
-          className="perm-allow-btn"
+          className="btn"
           aria-label={action.ariaLabel}
           disabled={disabled}
           onClick={action.run}
@@ -386,12 +378,11 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
 
   return (
     <div className="detail-scroll">
-      <div className="setup-column">
+      <div className="column">
         <h1 className="setup-title">Set up Oatmeal</h1>
-        <p className="setup-intro">You can change any of this later in Settings.</p>
 
         {failure && (
-          <p className="setup-help warn" role="alert">
+          <p className="row-sub warn" role="alert">
             {failure}
           </p>
         )}
@@ -415,7 +406,7 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                     ? 'Restricted'
                     : status === 'denied'
                       ? 'Turned off'
-                      : '',
+                      : 'Not allowed yet',
               help: isPending
                 ? undefined
                 : restricted
@@ -428,7 +419,6 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
               <SetupRow
                 key={p.kind}
                 title={p.title}
-                tag={p.tag}
                 view={view}
                 disabled={pending !== null}
                 action={
@@ -462,7 +452,6 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
           />
           <SetupRow
             title="Notes"
-            tag="Optional"
             view={notes}
             action={actionFor(notes)}
             disabled={notes.action === 'recheck' && pending !== null}
@@ -470,11 +459,11 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
         </ul>
 
         <p className="setup-privacy">
-          Recordings stay on this Mac. Notes by Codex, Claude or a webhook send out the transcript.
-          Sarvam uploads the audio.
+          Recordings stay on this Mac. Codex, Claude and webhooks receive the transcript, and Sarvam
+          receives the audio.
         </p>
 
-        <button type="button" className="empty-cta" onClick={onDone}>
+        <button type="button" className="btn primary" onClick={onDone}>
           Start using Oatmeal
         </button>
       </div>

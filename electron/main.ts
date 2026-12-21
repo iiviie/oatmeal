@@ -399,8 +399,8 @@ class OatmealApp {
       minHeight: 520,
       title: 'Oatmeal',
       titleBarStyle: 'hiddenInset',
-      trafficLightPosition: { x: 16, y: 18 },
-      backgroundColor: '#171615',
+      trafficLightPosition: { x: 20, y: 18 },
+      backgroundColor: '#1c1c1e',
       show: false,
       webPreferences: {
         preload: path.join(__dirname, 'preload.js'),
@@ -446,7 +446,7 @@ class OatmealApp {
   private createAlertWindow(): void {
     const workArea = screen.getPrimaryDisplay().workArea;
     const frameW = 368;
-    const frameH = 114;
+    const frameH = 92;
     const x = workArea.x + workArea.width - frameW - 4;
     const y = workArea.y + 4;
 

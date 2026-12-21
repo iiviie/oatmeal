@@ -1,5 +1,4 @@
-import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
-import { Check, Copy, RefreshCw, Sparkles } from 'lucide-react';
+import React, { memo, useCallback, useEffect, useRef } from 'react';
 import { RecordingRecord, TranscriptSegment, TranscriptionProgress, TranscriptionSetup } from '@shared/types';
 import { formatClock } from '../utils/format';
 
@@ -10,7 +9,6 @@ interface TranscriptPanelProps {
   onTranscribe: () => void;
   onSeekTo: (sec: number) => void;
   onOpenSettings: () => void;
-  hideHeader?: boolean;
   setup?: TranscriptionSetup;
 }
 
@@ -34,6 +32,12 @@ const TranscriptTurn = memo(function TranscriptTurn({
       data-segment-id={seg.id}
       aria-current={isActive ? 'true' : undefined}
     >
+      <span className={startsTurn ? `speaker-label ${seg.speaker}` : 'speaker-label'}>
+        <span className={startsTurn ? undefined : 'sr-only'}>
+          {seg.speaker === 'you' ? 'You' : 'Them'}
+        </span>
+      </span>
+      <p className="transcript-turn-text">{seg.text}</p>
       <button
         type="button"
         className="turn-timestamp tabular"
@@ -46,12 +50,6 @@ const TranscriptTurn = memo(function TranscriptTurn({
       >
         {formatClock(seg.startSec)}
       </button>
-      <div className="transcript-turn-body">
-        <span className={startsTurn ? `speaker-label ${seg.speaker}` : 'sr-only'}>
-          {seg.speaker === 'you' ? 'You' : 'Them'}
-        </span>
-        <p className="transcript-turn-text">{seg.text}</p>
-      </div>
     </div>
   );
 });
@@ -63,11 +61,8 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   onTranscribe,
   onSeekTo,
   onOpenSettings,
-  hideHeader = false,
   setup,
 }) => {
-  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const listRef = useRef<HTMLDivElement>(null);
   const lastActiveRef = useRef<Element | null>(null);
   const transcript = recording.transcript;
@@ -91,26 +86,6 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   const jobFailed = progress?.status === 'error';
   const setupFailed = !isBusy && !jobFailed && !transcript && setup?.stage === 'error';
 
-  const handleCopy = async () => {
-    if (!transcript || transcript.segments.length === 0) return;
-    const text = transcript.segments
-      .map(
-        (s) =>
-          `[${formatClock(s.startSec)}] ${s.speaker === 'you' ? 'You' : 'Them'}: ${s.text}`
-      )
-      .join('\n');
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopyState('copied');
-    } catch {
-      setCopyState('failed');
-    }
-    clearTimeout(copyTimerRef.current);
-    copyTimerRef.current = setTimeout(() => setCopyState('idle'), 1800);
-  };
-
-  useEffect(() => () => clearTimeout(copyTimerRef.current), []);
-
   const onSeekToRef = useRef(onSeekTo);
   useEffect(() => {
     onSeekToRef.current = onSeekTo;
@@ -132,105 +107,48 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   }, [currentTimeSec]);
 
   return (
-    <section className={hideHeader ? 'transcript-body' : 'transcript-section'} aria-label="Meeting transcript">
-      {!hideHeader && (
-        <div className="transcript-head">
-          <div className="transcript-head-left">
-            <h2 className="transcript-heading">Transcript</h2>
-            {transcript && (
-              <span className="transcript-model-tag">{transcript.modelLabel}</span>
-            )}
-          </div>
-
-          <div className="transcript-head-actions">
-            {transcript && transcript.segments.length > 0 && (
-              <button
-                type="button"
-                className="transcript-action-btn"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  void handleCopy();
-                }}
-                title="Copy full transcript"
-              >
-                {copyState === 'copied' ? <Check size={13} strokeWidth={2} /> : <Copy size={13} strokeWidth={1.75} />}
-                <span>{copyState === 'copied' ? 'Copied' : copyState === 'failed' ? 'Copy failed' : 'Copy'}</span>
-              </button>
-            )}
-
-            {!isBusy && (
-              <button
-                type="button"
-                className={`transcript-action-btn ${!transcript ? 'primary' : ''}`}
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onTranscribe();
-                }}
-                title="Transcribe audio with speaker attribution (You / Them)"
-              >
-                {transcript ? (
-                  <>
-                    <RefreshCw size={12.5} strokeWidth={1.8} />
-                    <span>Re-transcribe</span>
-                  </>
-                ) : (
-                  <>
-                    <Sparkles size={13} strokeWidth={1.8} />
-                    <span>Transcribe</span>
-                  </>
-                )}
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-
+    <section aria-label="Meeting transcript">
       {(isBusy || (showSetup && !jobFailed)) && (
-        <div className="transcript-progress-card">
-          <div className="transcript-progress-row">
-            <span className="transcript-spinner" />
-            <span className="transcript-progress-text" role="status">
+        <div className="panel-note">
+          <div className="panel-note-row">
+            <span className="spinner" />
+            <span className="grow" role="status">
               {busyDetail}
             </span>
             {typeof busyPct === 'number' && (
-              <span className="transcript-progress-pct tabular">{Math.round(busyPct)}%</span>
+              <span className="panel-note-sub tabular">{Math.round(busyPct)}%</span>
             )}
           </div>
           {typeof busyPct === 'number' && (
             <div
-              className="transcript-bar-track"
+              className="progress"
               role="progressbar"
               aria-label={isFirstTimeStep ? 'Transcription setup' : 'Transcription'}
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={Math.round(Math.max(0, Math.min(100, busyPct)))}
             >
-              <div
-                className="transcript-bar-fill"
-                style={{ width: `${Math.max(4, Math.min(100, busyPct))}%` }}
-              />
+              <span style={{ width: `${Math.max(4, Math.min(100, busyPct))}%` }} />
             </div>
           )}
           {isFirstTimeStep && (
-            <p className="future-sub" style={{ margin: 0 }}>
-              This happens once. Your recording is already saved.
-            </p>
+            <p className="panel-note-sub">This happens once. Your recording is already saved.</p>
           )}
         </div>
       )}
 
       {(jobFailed || setupFailed) && (
-        <div className="transcript-error-card" role="alert">
-          <div className="transcript-error-msg">
+        <div className="panel-note error" role="alert">
+          <div>
             {jobFailed
               ? progress?.error || 'Transcription failed. Your recording is safe.'
               : setup?.error || 'Transcription could not be set up. Your recording is safe.'}
           </div>
-          <div className="transcript-error-actions">
-            <button type="button" className="subtle-chip-btn" onClick={onTranscribe}>
+          <div className="button-row">
+            <button type="button" className="btn" onClick={onTranscribe}>
               Try again
             </button>
-            <button type="button" className="subtle-chip-btn" onClick={onOpenSettings}>
+            <button type="button" className="btn plain" onClick={onOpenSettings}>
               Settings
             </button>
           </div>
@@ -238,7 +156,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
       )}
 
       {!isBusy && transcript && transcript.segments.length > 0 && (
-        <div className="transcript-list" ref={listRef}>
+        <div ref={listRef}>
           {transcript.segments.map((seg, i) => {
             const isActive =
               currentTimeSec > 0.05 &&
@@ -258,33 +176,30 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
       )}
 
       {!isBusy && transcript && transcript.segments.length === 0 && (
-        <div className="transcript-empty-card">
-          <div className="future-title">No speech found</div>
-          <p className="future-sub">
-            If someone was talking, check permissions in Settings.
-          </p>
+        <div className="panel-empty">
+          <p className="empty-body">No one spoke, or the sound was not captured.</p>
+          <button type="button" className="btn" onClick={onTranscribe}>
+            Transcribe again
+          </button>
         </div>
       )}
 
       {!isBusy && !showSetup && !transcript && !jobFailed && !setupFailed && (
-        <div className="transcript-empty-card">
-          <div className="future-title">No transcript yet</div>
+        <div className="panel-empty">
+          <span className="sr-only">No transcript yet</span>
+          <button
+            type="button"
+            className="btn primary"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onTranscribe();
+            }}
+          >
+            Transcribe
+          </button>
           {setup?.stage === 'idle' && (
-            <p className="future-sub">The first time also downloads what it needs.</p>
+            <p className="empty-body">The first time also downloads what it needs.</p>
           )}
-          <div className="notes-empty-actions">
-            <button
-              type="button"
-              className="notes-empty-btn"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onTranscribe();
-              }}
-            >
-              <Sparkles size={13} strokeWidth={1.8} />
-              <span>Transcribe</span>
-            </button>
-          </div>
         </div>
       )}
     </section>

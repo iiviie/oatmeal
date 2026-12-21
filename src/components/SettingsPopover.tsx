@@ -61,7 +61,7 @@ const AGENT_STATE_LABEL: Record<AgentState, string> = {
   ready: 'Ready',
   missing: 'Not installed',
   'signed-out': 'Signed out',
-  unknown: 'Installed, sign-in not confirmed',
+  unknown: 'Installed',
 };
 
 function agentState(agent: AgentKey, a: NotesAgentAvailability): AgentState {
@@ -91,13 +91,13 @@ const CommandRow: React.FC<{ label: string; command: string }> = ({ label, comma
   };
 
   return (
-    <div className="setup-command">
-      <span className="setup-command-label">{label}</span>
-      <div className="setup-command-line">
+    <div className="row-extra">
+      <div className="row-sub">{label}</div>
+      <div className="command">
         <code title={command}>{command}</code>
         <button
           type="button"
-          className="perm-allow-btn"
+          className="btn"
           aria-label={`Copy command: ${label}`}
           onClick={() => void copy()}
         >
@@ -156,7 +156,7 @@ const SettingInput: React.FC<SettingInputProps> = ({
   return (
     <input
       type={type}
-      className="sheet-key-input"
+      className="field"
       aria-label={label}
       aria-invalid={invalid || undefined}
       placeholder={placeholder}
@@ -287,7 +287,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
   const checkAgainButton = (
     <button
       type="button"
-      className="perm-allow-btn"
+      className="btn"
       disabled={checking}
       onClick={() => void checkAgain()}
     >
@@ -353,6 +353,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
       : provider === 'codex' || provider === 'claude'
         ? [provider]
         : [];
+  const lastUnready = shownAgents.filter((a) => agentStates[a] !== 'ready').pop();
   const agentsToFix =
     activeAgent && usable(agentStates[activeAgent])
       ? []
@@ -368,9 +369,9 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
     label: string;
     granted: boolean;
   }> = [
-    { key: 'systemAudio', label: 'System Audio', granted: permissions.systemAudio === 'authorized' },
+    { key: 'systemAudio', label: 'System audio', granted: permissions.systemAudio === 'authorized' },
     { key: 'microphone', label: 'Microphone', granted: permissions.microphone === 'authorized' },
-    { key: 'automation', label: 'Browser Automation', granted: permissions.automation === 'authorized' },
+    { key: 'automation', label: 'Browser access', granted: permissions.automation === 'authorized' },
   ];
 
   const allPermsGranted = permRows.every((p) => p.granted);
@@ -393,7 +394,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
         onKeyDown={onSheetKeyDown}
       >
         <div className="sheet-header">
-          <div className="sheet-tabs" role="tablist" aria-label="Settings sections">
+          <div className="segmented" role="tablist" aria-label="Settings sections">
             {TABS.map((t) => (
               <button
                 key={t.key}
@@ -403,7 +404,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                 aria-selected={tab === t.key}
                 aria-controls="settings-panel"
                 tabIndex={tab === t.key ? 0 : -1}
-                className={`sheet-tab ${tab === t.key ? 'active' : ''}`}
+                className={`seg ${tab === t.key ? 'active' : ''}`}
                 onClick={() => setTab(t.key)}
                 onKeyDown={onTabKeyDown}
               >
@@ -414,7 +415,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
 
           <button
             type="button"
-            className="sheet-close"
+            className="icon-btn"
             onClick={onClose}
             aria-label="Close settings"
           >
@@ -429,15 +430,15 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
           aria-labelledby={`settings-tab-${tab}`}
         >
           {saveFailed && (
-            <div className="sheet-footnote sheet-warning" role="alert">
+            <div className="footnote warn" role="alert">
               Couldn’t save that change. Please try again.
             </div>
           )}
           {tab === 'general' ? (
             <>
-              <div className="sheet-group">
-                <div className="sheet-row">
-                  <span className="sheet-label">Notice Meet and Slack calls</span>
+              <div className="row-group">
+                <div className="row">
+                  <span>Notice Meet and Slack calls</span>
                   <button
                     type="button"
                     role="switch"
@@ -450,8 +451,8 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                   </button>
                 </div>
 
-                <div className={`sheet-row ${!settings.watcherEnabled ? 'disabled' : ''}`}>
-                  <span className="sheet-label">
+                <div className={`row ${!settings.watcherEnabled ? 'disabled' : ''}`}>
+                  <span>
                     {Math.max(3, settings.countdownSeconds || 5)}-second countdown, then record
                   </span>
                   <button
@@ -469,8 +470,8 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                   </button>
                 </div>
 
-                <div className="sheet-row">
-                  <span className="sheet-label">Launch at login</span>
+                <div className="row">
+                  <span>Launch at login</span>
                   <button
                     type="button"
                     role="switch"
@@ -484,33 +485,33 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                 </div>
               </div>
 
-              <div className="sheet-group">
+              <div className="row-group">
                 {allPermsGranted && !showAllPerms ? (
                   <button
                     type="button"
-                    className="sheet-row sheet-row-clickable"
+                    className="row"
                     onClick={() => setShowAllPerms(true)}
                   >
-                    <span className="sheet-label">macOS Permissions</span>
-                    <span className="perm-summary">
+                    <span>Permissions</span>
+                    <span className="ok-label">
                       <Check size={13} strokeWidth={2.2} />
                       <span>All allowed</span>
-                      <ChevronRight size={13} className="perm-chevron" />
+                      <ChevronRight size={13} />
                     </span>
                   </button>
                 ) : (
                   permRows.map((p) => (
-                    <div key={p.key} className="sheet-row">
-                      <span className="sheet-label">{p.label}</span>
+                    <div key={p.key} className="row">
+                      <span>{p.label}</span>
                       {p.granted ? (
-                        <span className="perm-allowed">
+                        <span className="ok-label">
                           <Check size={13} strokeWidth={2.2} />
                           Allowed
                         </span>
                       ) : (
                         <button
                           type="button"
-                          className="perm-allow-btn"
+                          className="btn"
                           aria-label={`Allow ${p.label}`}
                           onClick={() => onRequestPermission(p.key)}
                         >
@@ -522,12 +523,12 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                 )}
               </div>
 
-              <div className="sheet-group">
-                <div className="sheet-row">
-                  <span className="sheet-label">Recordings</span>
+              <div className="row-group">
+                <div className="row">
+                  <span>Recordings</span>
                   <button
                     type="button"
-                    className="sheet-folder-btn"
+                    className="link-btn"
                     onClick={onOpenFolder}
                     title={settings.recordingsDir}
                   >
@@ -537,22 +538,28 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                 </div>
               </div>
 
-              <button
-                type="button"
-                className="setup-again-link"
-                onClick={() => {
-                  void save({ setupCompleted: false });
-                  onClose();
-                }}
-              >
-                Run setup again
-              </button>
+              <div className="row-group">
+                <div className="row">
+                  <span>Setup</span>
+                  <button
+                    type="button"
+                    className="link-btn"
+                    onClick={() => {
+                      void save({ setupCompleted: false });
+                      onClose();
+                    }}
+                  >
+                    <span>Run again</span>
+                    <ChevronRight size={13} />
+                  </button>
+                </div>
+              </div>
             </>
           ) : tab === 'transcription' ? (
             <>
-              <div className="sheet-group">
-                <div className="sheet-row">
-                  <span className="sheet-label">Transcribe automatically</span>
+              <div className="row-group">
+                <div className="row">
+                  <span>Transcribe automatically</span>
                   <button
                     type="button"
                     role="switch"
@@ -566,14 +573,14 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                 </div>
               </div>
 
-              <div className="sheet-group">
-                <div className="sheet-row">
-                  <span className="sheet-label">Engine</span>
-                  <div className="inline-segmented">
+              <div className="row-group">
+                <div className="row">
+                  <span>Engine</span>
+                  <div className="segmented">
                     <button
                       type="button"
                       aria-pressed={settings.transcriptionProvider === 'local-rumble'}
-                      className={`inline-seg-btn ${settings.transcriptionProvider === 'local-rumble' ? 'active' : ''}`}
+                      className={`seg ${settings.transcriptionProvider === 'local-rumble' ? 'active' : ''}`}
                       disabled={rumbleUnsupported}
                       title={rumbleUnsupported ? 'Needs a Mac with Apple silicon' : undefined}
                       onClick={() => void save({ transcriptionProvider: 'local-rumble' })}
@@ -583,7 +590,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                     <button
                       type="button"
                       aria-pressed={settings.transcriptionProvider === 'local-whisper'}
-                      className={`inline-seg-btn ${settings.transcriptionProvider === 'local-whisper' ? 'active' : ''} ${localModel.whisperCliAvailable ? '' : 'unavailable'}`}
+                      className={`seg ${settings.transcriptionProvider === 'local-whisper' ? 'active' : ''} ${localModel.whisperCliAvailable ? '' : 'unavailable'}`}
                       title={localModel.whisperCliAvailable ? undefined : 'whisper-cpp is not installed'}
                       onClick={() => void save({ transcriptionProvider: 'local-whisper' })}
                     >
@@ -592,21 +599,21 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                     <button
                       type="button"
                       aria-pressed={settings.transcriptionProvider === 'sarvam'}
-                      className={`inline-seg-btn ${settings.transcriptionProvider === 'sarvam' ? 'active' : ''}`}
+                      className={`seg ${settings.transcriptionProvider === 'sarvam' ? 'active' : ''}`}
                       onClick={() => void save({ transcriptionProvider: 'sarvam' })}
                     >
-                      Sarvam AI
+                      Sarvam
                     </button>
                   </div>
                 </div>
 
-                <div className="sheet-row">
-                  <span className="sheet-label">Language</span>
-                  <div className="inline-segmented">
+                <div className="row">
+                  <span>Language</span>
+                  <div className="segmented">
                     <button
                       type="button"
                       aria-pressed={settings.transcriptionLanguage === 'hinglish'}
-                      className={`inline-seg-btn ${settings.transcriptionLanguage === 'hinglish' ? 'active' : ''}`}
+                      className={`seg ${settings.transcriptionLanguage === 'hinglish' ? 'active' : ''}`}
                       onClick={() => void save({ transcriptionLanguage: 'hinglish' })}
                     >
                       Hinglish
@@ -614,7 +621,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                     <button
                       type="button"
                       aria-pressed={settings.transcriptionLanguage === 'en'}
-                      className={`inline-seg-btn ${settings.transcriptionLanguage === 'en' ? 'active' : ''}`}
+                      className={`seg ${settings.transcriptionLanguage === 'en' ? 'active' : ''}`}
                       onClick={() => void save({ transcriptionLanguage: 'en' })}
                     >
                       English
@@ -622,7 +629,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                     <button
                       type="button"
                       aria-pressed={settings.transcriptionLanguage === 'hi'}
-                      className={`inline-seg-btn ${settings.transcriptionLanguage === 'hi' ? 'active' : ''}`}
+                      className={`seg ${settings.transcriptionLanguage === 'hi' ? 'active' : ''}`}
                       onClick={() => void save({ transcriptionLanguage: 'hi' })}
                     >
                       Hindi
@@ -631,8 +638,8 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                 </div>
 
                 {settings.transcriptionProvider === 'sarvam' && (
-                  <div className="sheet-row">
-                    <span className="sheet-label">API Key</span>
+                  <div className="row">
+                    <span>API key</span>
                     <SettingInput
                       key="sarvamApiKey"
                       type="password"
@@ -644,26 +651,26 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                   </div>
                 )}
 
-                <div className="sheet-row">
-                  <span className="sheet-label">Status</span>
+                <div className="row">
+                  <span>Status</span>
                   {settingUp ? (
-                    <span className="setup-state">
+                    <span className="row-side">
                       {setupPct === null ? 'Setting up…' : `Setting up… ${setupPct}%`}
                     </span>
                   ) : engineReady ? (
-                    <span className="perm-allowed">
+                    <span className="ok-label">
                       <Check size={13} strokeWidth={2.2} />
                       Ready
                     </span>
                   ) : engine === 'sarvam' ? (
-                    <span className="setup-state">Needs an API key</span>
+                    <span className="row-side">Needs an API key</span>
                   ) : engineBlocked ? (
-                    <span className="setup-state">
+                    <span className="row-side">
                       {engine === 'local-whisper' ? 'Not installed' : 'Not available on this Mac'}
                       {engine === 'local-whisper' && checkAgainButton}
                     </span>
                   ) : (
-                    <button type="button" className="perm-allow-btn" onClick={() => void prepare()}>
+                    <button type="button" className="btn" onClick={() => void prepare()}>
                       {setupError ? 'Try again' : 'Download'}
                     </button>
                   )}
@@ -671,7 +678,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
 
                 {settingUp && (
                   <div
-                    className="setup-progress"
+                    className="progress"
                     role="progressbar"
                     aria-label="Transcription setup"
                     aria-valuemin={0}
@@ -684,41 +691,41 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
 
                 {engine === 'local-whisper' && !localModel.whisperCliAvailable && (
                   <CommandRow
-                    label="Install in Terminal (needs Homebrew, from brew.sh)"
+                    label="Run in Terminal (needs Homebrew)"
                     command="brew install whisper-cpp"
                   />
                 )}
               </div>
 
               {setupError && (
-                <div className="sheet-footnote sheet-warning" role="alert">
+                <div className="footnote warn" role="alert">
                   {setupError}
                 </div>
               )}
               {lowDisk && (
-                <div className="sheet-footnote sheet-warning">
+                <div className="footnote warn">
                   Only {localModel.freeDiskGB?.toFixed(1)} GB free. This engine needs about{' '}
                   {engineNeedsGB.toFixed(1)} GB to set up.
                 </div>
               )}
-              <div className="sheet-footnote">
+              <div className="footnote">
                 {settingUp
-                  ? `${(transcriptionSetup?.detail || 'Downloading the transcription engine').replace(/[.\u2026]+$/, '')}. You can close this window and keep recording.`
+                  ? `${(transcriptionSetup?.detail || 'Downloading').replace(/[.\u2026]+$/, '')}. You can close this window.`
                   : engine === 'sarvam'
-                    ? 'Sends the call audio to Sarvam, a cloud service. Built for Hindi and English.'
+                    ? 'Uploads the call audio to Sarvam, a cloud service.'
                     : engineBlocked
-                      ? 'Calls are still recorded. They can be transcribed once an engine is ready.'
-                      : engine === 'local-rumble'
-                        ? `Rumble 2 Flash. Audio stays on this Mac.${engineReady ? '' : ' One-time setup, about 726 MB for the model plus its runtime.'}`
-                        : `Whisper Large v3 Turbo. Audio stays on this Mac.${engineReady ? '' : ` One-time download, about ${localModel.modelSizeMB} MB.`}`}
+                      ? 'Calls are still recorded, and can be transcribed later.'
+                      : engineReady
+                        ? 'Audio stays on this Mac.'
+                        : `One-time download, about ${engine === 'local-rumble' ? '726 MB plus its runtime' : `${localModel.modelSizeMB} MB`}. Audio stays on this Mac.`}
                 {rumbleUnsupported && ' Rumble 2 needs a Mac with Apple silicon.'}
               </div>
             </>
           ) : (
             <>
-              <div className="sheet-group">
-                <div className="sheet-row">
-                  <span className="sheet-label">Write notes automatically</span>
+              <div className="row-group">
+                <div className="row">
+                  <span>Write notes automatically</span>
                   <button
                     type="button"
                     role="switch"
@@ -734,14 +741,14 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                 </div>
               </div>
 
-              <div className="sheet-group">
-                <div className="sheet-row">
-                  <span className="sheet-label">Agent</span>
-                  <div className="inline-segmented">
+              <div className="row-group">
+                <div className="row">
+                  <span>Agent</span>
+                  <div className="segmented">
                     <button
                       type="button"
                       aria-pressed={settings.notesAgentProvider === 'auto'}
-                      className={`inline-seg-btn ${settings.notesAgentProvider === 'auto' ? 'active' : ''}`}
+                      className={`seg ${settings.notesAgentProvider === 'auto' ? 'active' : ''}`}
                       onClick={() => void save({ notesAgentProvider: 'auto' })}
                     >
                       Automatic
@@ -749,7 +756,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                     <button
                       type="button"
                       aria-pressed={settings.notesAgentProvider === 'codex'}
-                      className={`inline-seg-btn ${settings.notesAgentProvider === 'codex' ? 'active' : ''}`}
+                      className={`seg ${settings.notesAgentProvider === 'codex' ? 'active' : ''}`}
                       onClick={() => void save({ notesAgentProvider: 'codex' })}
                     >
                       Codex
@@ -757,7 +764,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                     <button
                       type="button"
                       aria-pressed={settings.notesAgentProvider === 'claude'}
-                      className={`inline-seg-btn ${settings.notesAgentProvider === 'claude' ? 'active' : ''}`}
+                      className={`seg ${settings.notesAgentProvider === 'claude' ? 'active' : ''}`}
                       onClick={() => void save({ notesAgentProvider: 'claude' })}
                     >
                       Claude
@@ -765,7 +772,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                     <button
                       type="button"
                       aria-pressed={settings.notesAgentProvider === 'webhook'}
-                      className={`inline-seg-btn ${settings.notesAgentProvider === 'webhook' ? 'active' : ''}`}
+                      className={`seg ${settings.notesAgentProvider === 'webhook' ? 'active' : ''}`}
                       onClick={() => void save({ notesAgentProvider: 'webhook' })}
                     >
                       Webhook
@@ -774,15 +781,18 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                 </div>
 
                 {shownAgents.map((agent) => (
-                  <div key={agent} className="sheet-row">
-                    <span className="sheet-label">{AGENTS[agent].label}</span>
+                  <div key={agent} className="row">
+                    <span>{AGENTS[agent].label}</span>
                     {agentStates[agent] === 'ready' ? (
-                      <span className="perm-allowed">
+                      <span className="ok-label">
                         <Check size={13} strokeWidth={2.2} />
                         Ready
                       </span>
                     ) : (
-                      <span className="setup-state">{AGENT_STATE_LABEL[agentStates[agent]]}</span>
+                      <span className="row-side">
+                        {AGENT_STATE_LABEL[agentStates[agent]]}
+                        {agent === lastUnready && checkAgainButton}
+                      </span>
                     )}
                   </div>
                 ))}
@@ -792,8 +802,8 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                     key={`${agent}-${agentStates[agent]}`}
                     label={
                       agentStates[agent] === 'missing'
-                        ? `Install ${AGENTS[agent].label}, then run “${AGENTS[agent].signIn}”`
-                        : `Sign in to ${AGENTS[agent].label} in Terminal`
+                        ? `Run in Terminal, then “${AGENTS[agent].signIn}”`
+                        : 'Run in Terminal'
                     }
                     command={
                       agentStates[agent] === 'missing'
@@ -803,17 +813,10 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                   />
                 ))}
 
-                {shownAgents.length > 0 && (
-                  <div className="sheet-row">
-                    <span className="sheet-label">Just installed or signed in?</span>
-                    {checkAgainButton}
-                  </div>
-                )}
-
                 {(settings.notesAgentProvider === 'codex' ||
                   settings.notesAgentProvider === 'claude') && (
-                  <div className="sheet-row">
-                    <span className="sheet-label">Model</span>
+                  <div className="row">
+                    <span>Model</span>
                     <SettingInput
                       key="notesModel"
                       type="text"
@@ -825,16 +828,16 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                   </div>
                 )}
 
-                <div className="sheet-row">
-                  <span className="sheet-label">Webhook URL</span>
+                <div className="row">
+                  <span>Webhook</span>
                   <SettingInput
                     key="notesWebhookUrl"
                     type="url"
                     label="Webhook URL"
                     placeholder={
                       settings.notesAgentProvider === 'webhook'
-                        ? 'https://… (required)'
-                        : 'Optional POST URL'
+                        ? 'https://…'
+                        : 'Optional'
                     }
                     value={settings.notesWebhookUrl}
                     invalid={webhookInvalid}
@@ -843,24 +846,24 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                 </div>
               </div>
 
-              <div className="sheet-footnote">
+              <div className="footnote">
                 {activeAgent && usable(agentStates[activeAgent])
-                  ? `${provider === 'auto' ? `Using ${AGENTS[activeAgent].label}. ` : ''}Sends the transcript to ${AGENTS[activeAgent].company} through your own account.`
+                  ? `${provider === 'auto' ? `Using ${AGENTS[activeAgent].label}. ` : ''}Sends the transcript to ${AGENTS[activeAgent].company}, on your own account.`
                   : shownAgents.length > 0
                     ? provider === 'auto'
-                      ? 'Notes need one of these tools. Recording and transcription work without them.'
-                      : 'Oatmeal won’t switch to another agent by itself. Recording and transcription still work.'
+                      ? 'Only notes need one of these.'
+                      : 'Only notes need this. Everything else still works.'
                     : provider === 'off'
                       ? 'Choose an agent to generate notes.'
                       : webhookUrl
-                        ? 'Sends the transcript to your webhook. Saves {"markdown"} if it returns one.'
-                        : 'Add a webhook URL to generate notes this way. It receives the transcript.'}
+                        ? 'Receives the transcript, and can return {"markdown"}.'
+                        : 'Add a URL that receives the transcript.'}
                 {provider !== 'webhook' &&
                   webhookUrl &&
-                  ' The webhook URL also receives the transcript.'}
+                  ' The webhook receives it too.'}
               </div>
               {webhookInvalid && (
-                <div className="sheet-footnote sheet-warning" role="alert">
+                <div className="footnote warn" role="alert">
                   The webhook URL must start with https:// or http://
                 </div>
               )}

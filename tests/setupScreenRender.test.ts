@@ -52,7 +52,7 @@ describe('SetupScreen', () => {
     }
     expect(html).toContain('copy a prompt');
     expect(html).toContain('Recordings stay on this Mac');
-    expect(html).toMatch(/<button type="button" class="empty-cta">Start using Oatmeal/);
+    expect(html).toMatch(/<button type="button" class="btn primary">Start using Oatmeal/);
   });
 
   it('explains how to turn a denied permission back on', () => {

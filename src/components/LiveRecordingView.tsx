@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Square } from 'lucide-react';
 import { ActiveRecordingState, AudioLevels } from '@shared/types';
 import { formatClock, formatTimeOfDay, getSourceLabel } from '../utils/format';
-import { SourceIcon } from './SourceIcon';
 
 interface LiveRecordingViewProps {
   recording: ActiveRecordingState;
@@ -154,8 +153,8 @@ export const LiveRecordingView: React.FC<LiveRecordingViewProps> = ({
 
   return (
     <div className="detail-scroll">
-      <div className="detail-column">
-        <div className="detail-header">
+      <div className="column">
+        <div>
           <input
             type="text"
             className="title-input"
@@ -188,57 +187,52 @@ export const LiveRecordingView: React.FC<LiveRecordingViewProps> = ({
             }}
           />
 
-          <div className="detail-meta tabular">
-            <SourceIcon source={recording.source} size={13} />
-            <span>{getSourceLabel(recording.source)}</span>
-            <span className="meta-sep">·</span>
-            <span>Started {formatTimeOfDay(recording.startedAt)}</span>
-          </div>
+          <p className="detail-meta" title={`Started ${formatTimeOfDay(recording.startedAt)}`}>
+            {getSourceLabel(recording.source)}
+          </p>
         </div>
 
-        <div className="live-card">
-          <div className="live-card-head">
-            <span className="live-status-pill">
-              <span className="record-dot pulsing" />
-              <span>Recording</span>
-            </span>
-            <span className="live-timer tabular">{formatClock(elapsed)}</span>
+        <div className="live">
+          <div className="live-timer tabular">
+            <span className="record-dot pulsing" />
+            <span className="sr-only">Recording</span>
+            {formatClock(elapsed)}
           </div>
 
-          <div className="meters-box">
+          <div className="meters">
             <div className="meter-row" title={recording.micDevice || 'Microphone'}>
               <span className="meter-label">You</span>
               <div className="meter-track">
-                <div ref={micBarRef} className="meter-fill you" />
+                <div ref={micBarRef} className="meter-fill" />
               </div>
-              {!recording.micActive && <span className="meter-status warn">No mic</span>}
+              {!recording.micActive && <span className="meter-status">No microphone</span>}
             </div>
 
             <div className="meter-row" title="Call audio">
-              <span className="meter-label call">Them</span>
+              <span className="meter-label">Them</span>
               <div className="meter-track">
-                <div ref={sysBarRef} className="meter-fill call" />
+                <div ref={sysBarRef} className="meter-fill" />
               </div>
-              {!recording.systemActive && <span className="meter-status warn">No access</span>}
+              {!recording.systemActive && <span className="meter-status">No call audio</span>}
             </div>
           </div>
 
           <div className="live-actions">
-            <span className="live-hint">
-              {recording.autoTriggered ? 'Stops when the call ends' : ''}
-            </span>
             <button
               type="button"
-              className="stop-recording-btn"
+              className="btn danger"
               disabled={stopping}
               onClick={(e) => {
                 e.currentTarget.blur();
                 handleStop();
               }}
             >
-              <Square size={11} fill="currentColor" strokeWidth={0} />
-              <span>{stopping ? 'Stopping…' : 'Stop'}</span>
+              <Square size={10} fill="currentColor" strokeWidth={0} />
+              {stopping ? 'Stopping…' : 'Stop'}
             </button>
+            {recording.autoTriggered && (
+              <span className="live-hint">Stops when the call ends</span>
+            )}
           </div>
         </div>
       </div>

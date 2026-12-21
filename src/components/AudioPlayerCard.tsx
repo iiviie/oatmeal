@@ -319,7 +319,7 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
   const currentSpeed = SPEEDS[speedIdx];
 
   return (
-    <div className="player-card">
+    <div className="player">
       <audio
         ref={audioRef}
         src={mediaUrl || undefined}
@@ -367,187 +367,187 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
         }}
       />
 
-      <div className="player-transport">
+      <div className="column">
+        <div className="player-transport">
 
-        <button
-            type="button"
-            className="skip-btn"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              skipBy(-15);
-            }}
-            title="Back 15s (J)"
-            aria-label="Back 15 seconds"
-          >
-            <RotateCcw size={15} strokeWidth={1.8} />
-          </button>
-
-        <button
-            type="button"
-            className="play-btn"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              togglePlay();
-            }}
-            disabled={!mediaUrl}
-            title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
-            aria-label={isPlaying ? 'Pause' : 'Play'}
-          >
-            {isPlaying ? (
-              <Pause size={14} fill="currentColor" strokeWidth={0} />
-            ) : (
-              <Play size={14} fill="currentColor" strokeWidth={0} className="play-icon-nudge" />
-            )}
-          </button>
-
-        <button
-            type="button"
-            className="skip-btn"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              skipBy(15);
-            }}
-            title="Forward 15s (L)"
-            aria-label="Forward 15 seconds"
-          >
-            <RotateCw size={15} strokeWidth={1.8} />
-          </button>
-
-      </div>
-
-      <span className="player-time tabular">{formatClock(currentTime)}</span>
-
-      {(loadFailed || !mediaUrl) && (
-        <span className="player-status" role="status">
-          {mediaUrl ? 'Audio file is missing or can’t be played' : 'No audio file'}
-        </span>
-      )}
-
-      <div
-        ref={waveRef}
-        className={`waveform-wrap ${loadFailed || !mediaUrl ? 'hidden' : ''}`}
-        role="slider"
-        aria-label="Audio scrubber"
-        aria-valuemin={0}
-        aria-valuemax={Math.round(duration)}
-        aria-valuenow={Math.round(currentTime)}
-        aria-valuetext={`${formatClock(currentTime)} of ${formatClock(duration)}`}
-        aria-disabled={!mediaUrl || duration <= 0}
-        tabIndex={0}
-        onKeyDown={handleSliderKeyDown}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onLostPointerCapture={handleDragEnd}
-        onPointerLeave={() => {
-          if (!isDragging) setHoverRatio(null);
-        }}
-      >
-        <div
-          className="waveform-bars"
-          style={{ gridTemplateColumns: `repeat(${activePeaks.length}, minmax(0, 1fr))` }}
-        >
-          {activePeaks.map((amp, idx) => {
-            const barPos = (idx + 0.5) / activePeaks.length;
-            const isPlayed = barPos <= progressRatio;
-            const isPreview =
-              hoverRatio !== null &&
-              !isPlayed &&
-              barPos <= hoverRatio &&
-              barPos >= progressRatio;
-            const heightPx = Math.max(3, Math.round(amp * 26));
-            return (
-              <span
-                key={idx}
-                className={`wave-bar ${isPlayed ? 'played' : isPreview ? 'preview' : ''}`}
-                style={{ height: `${heightPx}px` }}
-              />
-            );
-          })}
-        </div>
-
-        {hoverRatio !== null && duration > 0 && (
-          <>
-            <span className="wave-hover-line" style={{ left: `${hoverRatio * 100}%` }} />
-            <span
-              className="wave-hover-pill tabular"
-              style={{ left: `${Math.max(6, Math.min(94, hoverRatio * 100))}%` }}
+          <button
+              type="button"
+              className="play-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                togglePlay();
+              }}
+              disabled={!mediaUrl}
+              title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
+              aria-label={isPlaying ? 'Pause' : 'Play'}
             >
-              {formatClock(hoverRatio * duration)}
-            </span>
-          </>
-        )}
-      </div>
-
-      <button
-          type="button"
-          className="time-remaining-btn tabular"
-          onClick={(e) => {
-            e.currentTarget.blur();
-            setShowRemaining((v) => !v);
-          }}
-          title="Time left / total"
-        >
-          {showRemaining ? `-${formatClock(remainingSec)}` : formatClock(duration)}
-        </button>
-
-      <button
-          type="button"
-          className={`speed-pill tabular ${currentSpeed > 1 ? 'boosted' : ''}`}
-          onClick={(e) => {
-            e.currentTarget.blur();
-            setSpeedIdx((i) => (i + 1) % SPEEDS.length);
-          }}
-          title="Speed"
-          aria-label={`Playback speed ${currentSpeed}×`}
-        >
-          {currentSpeed}×
-        </button>
-
-      <div className="stem-segmented" role="group" aria-label="Who to hear">
+              {isPlaying ? (
+                <Pause size={14} fill="currentColor" strokeWidth={0} />
+              ) : (
+                <Play size={14} fill="currentColor" strokeWidth={0} className="play-icon-nudge" />
+              )}
+            </button>
           <button
-            type="button"
-            className={`stem-btn ${track === 'all' ? 'active' : ''}`}
-            disabled={!trackAvailability.all}
-            aria-pressed={track === 'all'}
-            onClick={(e) => {
-              e.currentTarget.blur();
-              switchTrack('all');
-            }}
-            title="Everyone (1)"
-          >
-            All
-          </button>
+              type="button"
+              className="icon-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                skipBy(-15);
+              }}
+              title="Back 15s (J)"
+              aria-label="Back 15 seconds"
+            >
+              <RotateCcw size={15} strokeWidth={1.8} />
+            </button>
           <button
-            type="button"
-            className={`stem-btn ${track === 'system' ? 'active' : ''}`}
-            disabled={!trackAvailability.system}
-            aria-pressed={track === 'system'}
-            onClick={(e) => {
-              e.currentTarget.blur();
-              switchTrack('system');
-            }}
-            title={
-              trackAvailability.system
-                ? 'Only the call (2)'
-                : 'The call was not recorded'
-            }
-          >
-            Them
-          </button>
-          <button
-            type="button"
-            className={`stem-btn ${track === 'mic' ? 'active' : ''}`}
-            disabled={!trackAvailability.mic}
-            aria-pressed={track === 'mic'}
-            onClick={(e) => {
-              e.currentTarget.blur();
-              switchTrack('mic');
-            }}
-            title={trackAvailability.mic ? 'Only you (3)' : 'Your mic was not recorded'}
-          >
-            You
-          </button>
+              type="button"
+              className="icon-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                skipBy(15);
+              }}
+              title="Forward 15s (L)"
+              aria-label="Forward 15 seconds"
+            >
+              <RotateCw size={15} strokeWidth={1.8} />
+            </button>
+
         </div>
+
+        <span className="player-time tabular">{formatClock(currentTime)}</span>
+
+        {(loadFailed || !mediaUrl) && (
+          <span className="player-status" role="status">
+            {mediaUrl ? 'Audio file is missing or can’t be played' : 'No audio file'}
+          </span>
+        )}
+
+        <div
+          ref={waveRef}
+          className={`waveform-wrap ${loadFailed || !mediaUrl ? 'hidden' : ''}`}
+          role="slider"
+          aria-label="Audio scrubber"
+          aria-valuemin={0}
+          aria-valuemax={Math.round(duration)}
+          aria-valuenow={Math.round(currentTime)}
+          aria-valuetext={`${formatClock(currentTime)} of ${formatClock(duration)}`}
+          aria-disabled={!mediaUrl || duration <= 0}
+          tabIndex={0}
+          onKeyDown={handleSliderKeyDown}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onLostPointerCapture={handleDragEnd}
+          onPointerLeave={() => {
+            if (!isDragging) setHoverRatio(null);
+          }}
+        >
+          <div
+            className="waveform-bars"
+            style={{ gridTemplateColumns: `repeat(${activePeaks.length}, minmax(0, 1fr))` }}
+          >
+            {activePeaks.map((amp, idx) => {
+              const barPos = (idx + 0.5) / activePeaks.length;
+              const isPlayed = barPos <= progressRatio;
+              const isPreview =
+                hoverRatio !== null &&
+                !isPlayed &&
+                barPos <= hoverRatio &&
+                barPos >= progressRatio;
+              const heightPx = Math.max(3, Math.round(amp * 26));
+              return (
+                <span
+                  key={idx}
+                  className={`wave-bar ${isPlayed ? 'played' : isPreview ? 'preview' : ''}`}
+                  style={{ height: `${heightPx}px` }}
+                />
+              );
+            })}
+          </div>
+
+          {hoverRatio !== null && duration > 0 && (
+            <>
+              <span className="wave-hover-line" style={{ left: `${hoverRatio * 100}%` }} />
+              <span
+                className="wave-hover-pill tabular"
+                style={{ left: `${Math.max(6, Math.min(94, hoverRatio * 100))}%` }}
+              >
+                {formatClock(hoverRatio * duration)}
+              </span>
+            </>
+          )}
+        </div>
+
+        <button
+            type="button"
+            className="player-time end tabular"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              setShowRemaining((v) => !v);
+            }}
+            title="Time left / total"
+          >
+            {showRemaining ? `-${formatClock(remainingSec)}` : formatClock(duration)}
+          </button>
+
+        <button
+            type="button"
+            className={`icon-btn speed-btn tabular ${currentSpeed > 1 ? 'boosted' : ''}`}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              setSpeedIdx((i) => (i + 1) % SPEEDS.length);
+            }}
+            title="Speed"
+            aria-label={`Playback speed ${currentSpeed}×`}
+          >
+            {currentSpeed}×
+          </button>
+
+        <div className="segmented" role="group" aria-label="Who to hear">
+            <button
+              type="button"
+              className={`seg ${track === 'all' ? 'active' : ''}`}
+              disabled={!trackAvailability.all}
+              aria-pressed={track === 'all'}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                switchTrack('all');
+              }}
+              title="Everyone (1)"
+            >
+              All
+            </button>
+            <button
+              type="button"
+              className={`seg ${track === 'system' ? 'active' : ''}`}
+              disabled={!trackAvailability.system}
+              aria-pressed={track === 'system'}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                switchTrack('system');
+              }}
+              title={
+                trackAvailability.system
+                  ? 'Only the call (2)'
+                  : 'The call was not recorded'
+              }
+            >
+              Them
+            </button>
+            <button
+              type="button"
+              className={`seg ${track === 'mic' ? 'active' : ''}`}
+              disabled={!trackAvailability.mic}
+              aria-pressed={track === 'mic'}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                switchTrack('mic');
+              }}
+              title={trackAvailability.mic ? 'Only you (3)' : 'Your mic was not recorded'}
+            >
+              You
+            </button>
+          </div>
+      </div>
     </div>
   );
 };

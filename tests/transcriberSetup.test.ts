@@ -70,6 +70,27 @@ it.runIf(fs.existsSync('/usr/bin/afconvert'))(
   }
 );
 
+it.runIf(fs.existsSync('/usr/bin/afconvert'))('converts a mono recording without ffmpeg', async () => {
+  const input = path.join(dir, 'mono.wav');
+  const out = path.join(dir, 'mono-out.wav');
+  const h = Buffer.alloc(44);
+  h.write('RIFF', 0);
+  h.writeUInt32LE(36 + 32000, 4);
+  h.write('WAVEfmt ', 8);
+  h.writeUInt32LE(16, 16);
+  h.writeUInt16LE(1, 20);
+  h.writeUInt16LE(1, 22);
+  h.writeUInt32LE(16000, 24);
+  h.writeUInt32LE(32000, 28);
+  h.writeUInt16LE(2, 32);
+  h.writeUInt16LE(16, 34);
+  h.write('data', 36);
+  h.writeUInt32LE(32000, 40);
+  fs.writeFileSync(input, Buffer.concat([h, Buffer.alloc(32000)]));
+  await convertTo16kMonoWav(null, input, out);
+  expect(fs.statSync(out).size).toBeGreaterThan(32000);
+});
+
 it('deletes a download whose checksum does not match', async () => {
   const file = path.join(dir, 'f');
   fs.writeFileSync(file, 'hello');

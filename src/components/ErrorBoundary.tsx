@@ -31,7 +31,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, { failed:
           <p className="empty-body">{this.props.message}</p>
           <button
             type="button"
-            className="empty-cta"
+            className="btn"
             onClick={() => this.setState({ failed: false })}
           >
             Try again

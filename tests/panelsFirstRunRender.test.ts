@@ -37,7 +37,6 @@ const transcript = (over: Partial<ComponentProps<typeof TranscriptPanel>> = {}) 
       onTranscribe: noop,
       onSeekTo: noop,
       onOpenSettings: noop,
-      hideHeader: true,
       ...over,
     })
   );

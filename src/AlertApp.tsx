@@ -88,9 +88,8 @@ export const AlertApp: React.FC = () => {
                 {alert.title || sourceLabel}
               </div>
               <div className="alert-sub tabular">
-                {sourceLabel} ·{' '}
                 <span aria-live="off">
-                  {starting ? 'One moment…' : `Recording in ${secondsLeft}s…`}
+                  {starting ? 'One moment…' : `Recording in ${secondsLeft}s`}
                 </span>
               </div>
             </>
@@ -98,7 +97,7 @@ export const AlertApp: React.FC = () => {
             <>
               <div className="alert-title">Recording started</div>
               <div className="alert-sub">
-                {alert.title || sourceLabel} · {getSourceLabel(alert.source, true)}
+                {alert.title || sourceLabel}
               </div>
             </>
           )}
@@ -109,7 +108,7 @@ export const AlertApp: React.FC = () => {
             <>
               <button
                 type="button"
-                className="alert-cancel-btn"
+                className="alert-btn"
                 disabled={starting}
                 onClick={() => run(window.oatmeal.cancelCountdown)}
               >
@@ -117,17 +116,17 @@ export const AlertApp: React.FC = () => {
               </button>
               <button
                 type="button"
-                className="alert-start-link"
+                className="alert-btn primary"
                 disabled={starting}
                 onClick={() => run(window.oatmeal.startCountdownNow)}
               >
-                Start now
+                Record
               </button>
             </>
           ) : (
             <button
               type="button"
-              className="alert-stop-link"
+              className="alert-btn danger"
               disabled={pending}
               onClick={() => run(window.oatmeal.stopFromAlert)}
             >

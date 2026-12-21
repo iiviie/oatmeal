@@ -42,9 +42,11 @@ echo '{"micSegments":[{"id":"1","speaker":"you","startSec":0,"endSec":1,"text":"
 PY
   chmod +x "$last/bin/python"
 else
-  [ -e "${log}.fail" ] && { rm "${log}.fail"; echo "network error" >&2; exit 1; }
   site="$(dirname "$4")/../lib/python3.12/site-packages"
   mkdir -p "$site/mlx_audio"; touch "$site/soundfile.py"
+  # Stopped partway: these two packages landed, the rest did not
+  [ -e "${log}.fail" ] && { rm "${log}.fail"; echo "network error" >&2; exit 1; }
+  exit 0
 fi
 `;
 

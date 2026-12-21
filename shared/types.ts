@@ -241,4 +241,14 @@ export interface OatmealBridge {
   onAudioLevels: (cb: (levels: AudioLevels) => void) => () => void;
   onAlertState: (cb: (alert: CountdownAlertState | null) => void) => () => void;
   onTranscriptionProgress: (cb: (progress: TranscriptionProgress) => void) => () => void;
+  onCommand?: (cb: (command: ViewCommand) => void) => () => void;
 }
+
+/** View actions the menu bar and the window's own shortcuts share. */
+export type ViewCommand =
+  | 'toggle-sidebar'
+  | 'toggle-player'
+  | 'text-bigger'
+  | 'text-smaller'
+  | 'text-reset'
+  | 'search';

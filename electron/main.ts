@@ -33,6 +33,7 @@ import {
   TranscriptData,
   TranscriptionProgress,
   TranscriptionSetup,
+  ViewCommand,
   WatcherStatus,
 } from '../shared/types';
 import { inspectBrowsersForMeet, resetBrowserDenials } from './browserInspector';
@@ -55,6 +56,7 @@ import { NativeRecorder } from './recorder';
 import { LocalStorage } from './storage';
 import { rumbleBlocker, TranscriberService } from './transcriber';
 import { createTrayIcon } from './trayIcon';
+import { readBounds, writeBounds } from './windowState';
 
 const execFileAsync = promisify(execFile);
 
@@ -305,6 +307,22 @@ class OatmealApp {
     });
   }
 
+  private viewItem(
+    label: string,
+    accelerator: string,
+    command: ViewCommand
+  ): Electron.MenuItemConstructorOptions {
+    return {
+      label,
+      accelerator,
+      click: () => {
+        if (!this.mainWindow || this.mainWindow.isDestroyed()) return;
+        this.showMainWindow();
+        this.mainWindow.webContents.send('oatmeal:command', command);
+      },
+    };
+  }
+
   private setupApplicationMenu(): void {
     const template: Electron.MenuItemConstructorOptions[] = [
       {
@@ -361,6 +379,15 @@ class OatmealApp {
       {
         label: 'View',
         submenu: [
+          this.viewItem('Show / Hide Sidebar', 'CmdOrCtrl+\\', 'toggle-sidebar'),
+          this.viewItem('Show / Hide Player', 'CmdOrCtrl+J', 'toggle-player'),
+          { type: 'separator' },
+          this.viewItem('Bigger Text', 'CmdOrCtrl+Plus', 'text-bigger'),
+          this.viewItem('Smaller Text', 'CmdOrCtrl+-', 'text-smaller'),
+          this.viewItem('Default Text Size', 'CmdOrCtrl+0', 'text-reset'),
+          { type: 'separator' },
+          this.viewItem('Search', 'CmdOrCtrl+F', 'search'),
+          { type: 'separator' },
           // Intentionally remap Reload to Cmd+Shift+R so Cmd+R never wipes an active recording!
           ...(isDev
             ? [
@@ -392,9 +419,14 @@ class OatmealApp {
   }
 
   private createMainWindow(): void {
+    const boundsFile = path.join(app.getPath('userData'), 'window.json');
     const win = new BrowserWindow({
-      width: 940,
-      height: 640,
+      width: 1040,
+      height: 700,
+      ...readBounds(
+        boundsFile,
+        screen.getAllDisplays().map((d) => d.workArea)
+      ),
       minWidth: 760,
       minHeight: 520,
       title: 'Oatmeal',
@@ -416,11 +448,21 @@ class OatmealApp {
         win.show();
       }
     });
+    let saveTimer: NodeJS.Timeout | undefined;
+    const saveBounds = () => {
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(() => {
+        if (!win.isDestroyed() && !win.isFullScreen()) writeBounds(boundsFile, win.getNormalBounds());
+      }, 400);
+    };
+    win.on('resize', saveBounds);
+    win.on('move', saveBounds);
     win.on('focus', () => {
       void this.refreshPermissions();
       if (Date.now() - this.lastAgentRefreshTs > 10_000) void this.refreshNotesAgents();
     });
     win.on('close', (e) => {
+      if (!win.isFullScreen()) writeBounds(boundsFile, win.getNormalBounds());
       // Keep running quietly as a background menu bar daemon unless user explicitly quits
       if (!this.isQuitting && process.platform === 'darwin') {
         e.preventDefault();

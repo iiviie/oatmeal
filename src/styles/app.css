@@ -960,6 +960,7 @@
   width: 100%;
   height: 100%;
   display: grid;
+  grid-template-rows: 100%;
   align-items: center;
   gap: 2px;
 }
@@ -1287,7 +1288,6 @@
 /* ── Small windows ───────────────────────────────────────────── */
 @media (max-width: 900px) {
   :root {
-    --sidebar-w: 216px;
     --gutter: 24px;
   }
 

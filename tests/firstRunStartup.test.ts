@@ -61,6 +61,7 @@ vi.mock('electron', () => {
     session: { defaultSession: { setPermissionRequestHandler: vi.fn() } },
     screen: {
       getPrimaryDisplay: () => ({ workArea }),
+      getAllDisplays: () => [{ workArea }],
       getDisplayNearestPoint: () => ({ workArea }),
       getCursorScreenPoint: () => ({ x: 0, y: 0 }),
     },

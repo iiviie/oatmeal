@@ -69,28 +69,31 @@ export function isYesterday(date: Date, now: Date): boolean {
   return isSameDay(date, y);
 }
 
-export type DateBucket = 'Today' | 'Yesterday' | 'Earlier';
-
+/** Newest first: Today, Yesterday, the last week, then one group per month. */
 export function groupRecordingsByDate(
   recordings: RecordingRecord[]
-): Array<{ label: DateBucket; items: RecordingRecord[] }> {
+): Array<{ label: string; items: RecordingRecord[] }> {
   const now = new Date();
-  const buckets: Record<DateBucket, RecordingRecord[]> = {
-    Today: [],
-    Yesterday: [],
-    Earlier: [],
+  const weekAgo = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7).getTime();
+  const label = (ts: number) => {
+    const d = new Date(ts);
+    if (isSameDay(d, now)) return 'Today';
+    if (isYesterday(d, now)) return 'Yesterday';
+    if (ts >= weekAgo && ts < now.getTime()) return 'Last 7 days';
+    return d.toLocaleDateString([], {
+      month: 'long',
+      ...(d.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' as const }),
+    });
   };
 
-  for (const r of recordings) {
-    const d = new Date(r.startedAt);
-    if (isSameDay(d, now)) buckets.Today.push(r);
-    else if (isYesterday(d, now)) buckets.Yesterday.push(r);
-    else buckets.Earlier.push(r);
+  const groups = new Map<string, RecordingRecord[]>();
+  for (const r of [...recordings].sort((a, b) => b.startedAt - a.startedAt)) {
+    const key = label(r.startedAt);
+    const items = groups.get(key);
+    if (items) items.push(r);
+    else groups.set(key, [r]);
   }
-
-  return (['Today', 'Yesterday', 'Earlier'] as DateBucket[])
-    .filter((label) => buckets[label].length > 0)
-    .map((label) => ({ label, items: buckets[label] }));
+  return Array.from(groups, ([key, items]) => ({ label: key, items }));
 }
 
 export function filterRecordings(recordings: RecordingRecord[], query: string): RecordingRecord[] {

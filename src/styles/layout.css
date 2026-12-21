@@ -1,0 +1,209 @@
+/* Panes the user can resize or hide. Sizes come from inline variables on .app-shell. */
+.app-shell {
+  --sidebar-size: min(var(--sidebar-w), 100vw - 480px);
+}
+
+.sidebar {
+  width: var(--sidebar-size);
+  transition: margin-left 200ms var(--ease), visibility 0s;
+}
+
+.app-shell.sidebar-hidden .sidebar {
+  margin-left: calc(-1 * var(--sidebar-size));
+  visibility: hidden;
+  transition: margin-left 200ms var(--ease), visibility 0s 200ms;
+}
+
+/* Always in the same spot, beside the window buttons */
+.sidebar-toggle {
+  position: absolute;
+  z-index: 30;
+  top: 12px;
+  left: 84px;
+  -webkit-app-region: no-drag;
+}
+
+.app-shell {
+  position: relative;
+}
+
+.topbar-start {
+  display: none;
+}
+
+.sidebar-hidden .topbar {
+  position: relative;
+}
+
+.sidebar-hidden .topbar-start {
+  position: absolute;
+  left: 118px;
+  top: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+}
+
+/* Keep the tabs clear of the window buttons, and on the column whenever they fit */
+.sidebar-hidden .topbar .column {
+  width: auto;
+  --side: calc((100% - min(var(--column-w), 100% - 2 * var(--gutter))) / 2);
+  margin: 0 var(--side) 0 max(var(--side), 216px);
+}
+
+.record-menu-anchor.in-topbar {
+  position: absolute;
+  top: 46px;
+  left: 0;
+  right: auto;
+}
+
+/* ── Drag edges ──────────────────────────────────────────────── */
+.resizer {
+  position: absolute;
+  z-index: 20;
+  touch-action: none;
+  outline: none;
+  -webkit-app-region: no-drag;
+}
+
+.resizer::after {
+  content: '';
+  position: absolute;
+  background: var(--accent);
+  opacity: 0;
+  transition: opacity 120ms var(--ease) 80ms;
+}
+
+.resizer:hover::after,
+.resizer:focus-visible::after {
+  opacity: 1;
+}
+
+.resizer-x {
+  top: 0;
+  bottom: 0;
+  right: -4px;
+  width: 8px;
+  cursor: col-resize;
+}
+
+.resizer-x::after {
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+}
+
+.resizer-y {
+  left: 0;
+  right: 0;
+  top: -4px;
+  height: 8px;
+  cursor: row-resize;
+}
+
+.resizer-y::after {
+  left: 0;
+  right: 0;
+  top: 3px;
+  height: 2px;
+}
+
+[data-resizing='x'] .resizer-x::after,
+[data-resizing='y'] .resizer-y::after {
+  opacity: 1;
+}
+
+[data-resizing='x'] * {
+  cursor: col-resize !important;
+}
+
+[data-resizing='y'] * {
+  cursor: row-resize !important;
+}
+
+/* The pane follows the pointer, so nothing may ease while it moves */
+[data-resizing] .player {
+  transition: none;
+}
+
+/* ── Player ──────────────────────────────────────────────────── */
+.player {
+  position: relative;
+  height: var(--player-h, var(--bottom-h));
+  transition: margin-bottom 200ms var(--ease), visibility 0s;
+}
+
+.player .waveform-wrap {
+  height: calc(var(--player-h, var(--bottom-h)) - 28px);
+}
+
+.player.collapsed {
+  margin-bottom: calc(-1 * var(--player-h, var(--bottom-h)));
+  visibility: hidden;
+  transition: margin-bottom 200ms var(--ease), visibility 0s 200ms;
+}
+
+.mini-player {
+  position: absolute;
+  z-index: 15;
+  right: 16px;
+  bottom: 16px;
+  height: 36px;
+  padding: 0 14px 0 4px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 18px;
+  background: var(--bg-panel);
+  box-shadow: var(--shadow);
+  font-size: 12px;
+  animation: pop-in 140ms var(--ease);
+}
+
+/* Given room, the waveform takes a row of its own */
+.player.tall .column {
+  flex-wrap: wrap;
+  align-content: center;
+  row-gap: 4px;
+}
+
+.player.tall .waveform-wrap {
+  order: -1;
+  flex: 1 0 100%;
+  height: calc(var(--player-h) - 62px);
+}
+
+.player.tall .player-time.end {
+  margin-left: auto;
+}
+
+/* ── Text size ───────────────────────────────────────────────── */
+.notes-article,
+.notes-textarea,
+.transcript-turn {
+  font-size: var(--text, 14px);
+  line-height: 1.6;
+}
+
+.notes-h2,
+.notes-h3 {
+  font-size: 1em;
+  line-height: 1.6;
+}
+
+.notes-bullet::before {
+  top: calc(0.8em - 2px);
+}
+
+.notes-checkbox {
+  top: calc(0.8em - 7px);
+}
+
+.speaker-label,
+.person-label,
+.turn-timestamp {
+  height: calc(var(--text, 14px) * 1.6);
+  line-height: calc(var(--text, 14px) * 1.6);
+}

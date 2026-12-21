@@ -40,12 +40,20 @@ interface AudioPlayerCardProps {
   recording: RecordingRecord;
   seekCommand?: { sec: number; nonce: number; autoplay?: boolean } | null;
   onTimeChange?: (sec: number) => void;
+  collapsed?: boolean;
+  /** Tall enough for the waveform to have its own row */
+  tall?: boolean;
+  /** The drag edge */
+  resizer?: React.ReactNode;
 }
 
 export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
   recording,
   seekCommand,
   onTimeChange,
+  collapsed = false,
+  tall = false,
+  resizer,
 }) => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const waveRef = useRef<HTMLDivElement | null>(null);
@@ -319,7 +327,17 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
   const currentSpeed = SPEEDS[speedIdx];
 
   return (
-    <div className="player">
+    <>
+    {collapsed && isPlaying && (
+      <div className="mini-player">
+        <button type="button" className="icon-btn" onClick={togglePlay} title="Pause (Space)" aria-label="Pause">
+          <Pause size={13} fill="currentColor" strokeWidth={0} />
+        </button>
+        <span className="tabular">{formatClock(currentTime)}</span>
+      </div>
+    )}
+    <div className={`player ${tall ? 'tall' : ''} ${collapsed ? 'collapsed' : ''}`} inert={collapsed}>
+      {resizer}
       <audio
         ref={audioRef}
         src={mediaUrl || undefined}
@@ -453,12 +471,12 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
                 !isPlayed &&
                 barPos <= hoverRatio &&
                 barPos >= progressRatio;
-              const heightPx = Math.max(3, Math.round(amp * 26));
+              
               return (
                 <span
                   key={idx}
                   className={`wave-bar ${isPlayed ? 'played' : isPreview ? 'preview' : ''}`}
-                  style={{ height: `${heightPx}px` }}
+                  style={{ height: `max(3px, ${Math.round(amp * 93)}%)` }}
                 />
               );
             })}
@@ -549,5 +567,6 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
           </div>}
       </div>
     </div>
+    </>
   );
 };

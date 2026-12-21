@@ -6,6 +6,7 @@ import {
   CountdownAlertState,
   OatmealBridge,
   TranscriptionProgress,
+  ViewCommand,
 } from '../shared/types';
 
 const api: OatmealBridge = {
@@ -53,6 +54,11 @@ const api: OatmealBridge = {
       cb(alert);
     ipcRenderer.on('oatmeal:alert-state', handler);
     return () => ipcRenderer.removeListener('oatmeal:alert-state', handler);
+  },
+  onCommand: (cb: (command: ViewCommand) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, command: ViewCommand) => cb(command);
+    ipcRenderer.on('oatmeal:command', handler);
+    return () => ipcRenderer.removeListener('oatmeal:command', handler);
   },
   onTranscriptionProgress: (cb: (progress: TranscriptionProgress) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, progress: TranscriptionProgress) =>

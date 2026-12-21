@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Headphones, Settings, Square, Users } from 'lucide-react';
+import { Settings } from 'lucide-react';
 import { ActiveRecordingState, RecordingRecord, WatcherStatus } from '@shared/types';
-import { ActionMenu } from './ActionMenu';
+import { RecordButton } from './RecordButton';
 import {
   formatClock,
   formatDurationShort,
@@ -9,8 +9,6 @@ import {
   getSourceLabel,
   groupRecordingsByDate,
 } from '../utils/format';
-
-export const ROOM_HINT = 'Everyone in the room, told apart by voice';
 
 const RecordingRow = React.memo<{
   rec: RecordingRecord;
@@ -55,6 +53,9 @@ interface SidebarProps {
   watcher: WatcherStatus;
   settingsOpen: boolean;
   onToggleSettings: () => void;
+  hidden?: boolean;
+  /** The drag edge */
+  resizer?: React.ReactNode;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -70,9 +71,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   query,
   onQueryChange,
   showSearch,
+  hidden = false,
+  resizer,
 }) => {
-  const [recordMenuOpen, setRecordMenuOpen] = useState(false);
-
   // Re-render after midnight so "Today" does not go stale in an idle window.
   const [dayKey, setDayKey] = useState(() => new Date().toDateString());
   useEffect(() => {
@@ -109,45 +110,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
   );
 
   return (
-    <aside className="sidebar">
+    <aside className="sidebar" inert={hidden}>
+      {resizer}
       <div className="sidebar-top">
-        <button
-          type="button"
-          className="btn"
-          onClick={(e) => {
-            e.currentTarget.blur();
-            if (activeRecording || !canRecordRoom) onToggleRecord();
-            else setRecordMenuOpen(true);
-          }}
-          title={activeRecording ? 'Stop recording (⌘R)' : 'Record'}
-          aria-haspopup={!activeRecording && canRecordRoom ? 'menu' : undefined}
-          aria-expanded={!activeRecording && canRecordRoom ? recordMenuOpen : undefined}
-        >
-          {activeRecording ? (
-            <Square size={10} fill="currentColor" strokeWidth={0} />
-          ) : (
-            <span className="record-dot" />
-          )}
-          {activeRecording ? 'Stop' : 'Record'}
-        </button>
-      </div>
-
-      {recordMenuOpen && !activeRecording && (
-        <ActionMenu
-          label="Record"
+        <RecordButton
+          recording={Boolean(activeRecording)}
+          canRecordRoom={canRecordRoom}
           anchorClassName="record-menu-anchor"
-          onClose={() => setRecordMenuOpen(false)}
-          items={[
-            {
-              label: 'Call',
-              hint: 'Your mic and the call (⌘R)',
-              icon: Headphones,
-              run: () => onToggleRecord(),
-            },
-            { label: 'In person', hint: ROOM_HINT, icon: Users, run: () => onToggleRecord(true) },
-          ]}
+          onToggleRecord={onToggleRecord}
         />
-      )}
+      </div>
 
       {showSearch && (
         <div className="sidebar-search">

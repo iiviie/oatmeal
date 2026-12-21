@@ -5,11 +5,13 @@ import {
   Copy,
   Ellipsis,
   FolderOpen,
+  PanelBottom,
+  PanelLeft,
   Pencil,
   RefreshCw,
   Trash2,
 } from 'lucide-react';
-import { AppSettings, AppStateSnapshot, RecordingRecord } from '@shared/types';
+import { AppSettings, AppStateSnapshot, RecordingRecord, ViewCommand } from '@shared/types';
 import { speakerLabel } from '@shared/speakers';
 import { ActionMenu, type ActionMenuItem } from './components/ActionMenu';
 import { AudioPlayerCard } from './components/AudioPlayerCard';
@@ -18,7 +20,9 @@ import { LiveRecordingView } from './components/LiveRecordingView';
 import { clearNotesDraft, describeMissingAgent, NotesPanel } from './components/NotesPanel';
 import { SettingsPopover } from './components/SettingsPopover';
 import { SetupScreen } from './components/SetupScreen';
-import { ROOM_HINT, Sidebar } from './components/Sidebar';
+import { PaneResizer } from './components/PaneResizer';
+import { RecordButton, ROOM_HINT } from './components/RecordButton';
+import { Sidebar } from './components/Sidebar';
 import { TranscriptPanel } from './components/TranscriptPanel';
 import {
   filterRecordings,
@@ -28,9 +32,20 @@ import {
   getSourceLabel,
   reconcileSelection,
 } from './utils/format';
+import { PLAYER, SIDEBAR, stepTextSize, useLayout } from './utils/layout';
+
+const VIEW_KEYS: Record<string, ViewCommand> = {
+  '\\': 'toggle-sidebar',
+  j: 'toggle-player',
+  '=': 'text-bigger',
+  '+': 'text-bigger',
+  '-': 'text-smaller',
+  '0': 'text-reset',
+};
 
 export const App: React.FC = () => {
   const [state, setState] = useState<AppStateSnapshot | null>(null);
+  const [layout, updateLayout] = useLayout();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
@@ -266,6 +281,35 @@ export const App: React.FC = () => {
     setSeekCommand({ sec, nonce: Date.now(), autoplay: true });
   }, []);
 
+  const runCommand = useCallback(
+    (id: ViewCommand) => {
+      switch (id) {
+        case 'toggle-sidebar':
+          return updateLayout((l) => ({ sidebarHidden: !l.sidebarHidden }));
+        case 'toggle-player':
+          return updateLayout((l) => ({ playerHidden: !l.playerHidden }));
+        case 'text-bigger':
+          return updateLayout((l) => ({ textSize: stepTextSize(l.textSize, 1) }));
+        case 'text-smaller':
+          return updateLayout((l) => ({ textSize: stepTextSize(l.textSize, -1) }));
+        case 'text-reset':
+          return updateLayout((l) => ({ textSize: stepTextSize(l.textSize, 0) }));
+        case 'search':
+          updateLayout({ sidebarHidden: false });
+          // The field cannot take focus until the sidebar is back
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => {
+              const search = document.getElementById('recording-search') as HTMLInputElement | null;
+              search?.focus();
+              search?.select();
+            })
+          );
+      }
+    },
+    [updateLayout]
+  );
+  useEffect(() => window.oatmeal.onCommand?.(runCommand), [runCommand]);
+
   // Global dashboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -293,13 +337,16 @@ export const App: React.FC = () => {
 
       if (settingsOpen || confirmDeleteOpen) return;
 
+      const viewCommand = e.metaKey && !e.ctrlKey && !e.altKey ? VIEW_KEYS[e.key.toLowerCase()] : undefined;
+      if (viewCommand) {
+        e.preventDefault();
+        runCommand(viewCommand);
+        return;
+      }
+
       if (e.metaKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
-        const search = document.getElementById('recording-search') as HTMLInputElement | null;
-        if (search) {
-          e.preventDefault();
-          search.focus();
-          search.select();
-        }
+        e.preventDefault();
+        runCommand('search');
         return;
       }
 
@@ -345,6 +392,7 @@ export const App: React.FC = () => {
     isViewingLive,
     attempt,
     selectRecording,
+    runCommand,
   ]);
 
   if (!state) {
@@ -471,8 +519,45 @@ export const App: React.FC = () => {
   })();
 
   return (
-    <div className="app-shell">
+    <div
+      className={`app-shell ${layout.sidebarHidden ? 'sidebar-hidden' : ''}`}
+      style={
+        {
+          '--sidebar-w': `${layout.sidebarWidth}px`,
+          '--player-h': `${layout.playerHeight}px`,
+          '--text': `${layout.textSize}px`,
+        } as React.CSSProperties
+      }
+    >
+      <button
+        type="button"
+        className="icon-btn sidebar-toggle"
+        onClick={(e) => {
+          e.currentTarget.blur();
+          runCommand('toggle-sidebar');
+        }}
+        title={`${layout.sidebarHidden ? 'Show' : 'Hide'} sidebar (⌘\\)`}
+        aria-label="Sidebar"
+        aria-pressed={!layout.sidebarHidden}
+      >
+        <PanelLeft size={16} strokeWidth={1.75} />
+      </button>
+
       <Sidebar
+        hidden={layout.sidebarHidden}
+        resizer={
+          <PaneResizer
+            axis="x"
+            label="Sidebar width"
+            size={layout.sidebarWidth}
+            min={SIDEBAR.min}
+            max={Math.max(SIDEBAR.min, Math.min(SIDEBAR.max, window.innerWidth - 480))}
+            hidden={layout.sidebarHidden}
+            onResize={(w) => updateLayout({ sidebarHidden: false, sidebarWidth: w })}
+            onHide={(w) => updateLayout({ sidebarHidden: true, sidebarWidth: w })}
+            onReset={() => updateLayout({ sidebarWidth: SIDEBAR.reset })}
+          />
+        }
         recordings={visibleRecordings}
         query={query}
         onQueryChange={setQuery}
@@ -493,6 +578,16 @@ export const App: React.FC = () => {
 
       <main className="detail-pane">
         <div className="topbar">
+          {layout.sidebarHidden && (
+            <div className="topbar-start">
+              <RecordButton
+                recording={Boolean(activeRecording)}
+                canRecordRoom={canRecordRoom}
+                anchorClassName="record-menu-anchor in-topbar"
+                onToggleRecord={(inPerson) => void handleToggleRecord(inPerson)}
+              />
+            </div>
+          )}
           {detail && (
             <div className="column">
               <div className="segmented" role="tablist" aria-label="Meeting">
@@ -547,6 +642,19 @@ export const App: React.FC = () => {
                     <Pencil size={15} strokeWidth={1.75} />
                   </button>
                 )}
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    runCommand('toggle-player');
+                  }}
+                  title={`${layout.playerHidden ? 'Show' : 'Hide'} player (⌘J)`}
+                  aria-label="Player"
+                  aria-pressed={!layout.playerHidden}
+                >
+                  <PanelBottom size={16} strokeWidth={1.75} />
+                </button>
                 <button
                   type="button"
                   className="icon-btn"
@@ -745,6 +853,21 @@ export const App: React.FC = () => {
                 recording={selectedRecording}
                 seekCommand={seekCommand}
                 onTimeChange={setPlaybackTimeSec}
+                collapsed={layout.playerHidden}
+                tall={layout.playerHeight >= 96}
+                resizer={
+                  <PaneResizer
+                    axis="y"
+                    label="Player height"
+                    size={layout.playerHeight}
+                    min={PLAYER.min}
+                    max={PLAYER.max}
+                    hidden={layout.playerHidden}
+                    onResize={(h) => updateLayout({ playerHidden: false, playerHeight: h })}
+                    onHide={(h) => updateLayout({ playerHidden: true, playerHeight: h })}
+                    onReset={() => updateLayout({ playerHeight: PLAYER.reset })}
+                  />
+                }
               />
             </ErrorBoundary>
           </>

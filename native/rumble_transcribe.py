@@ -10,13 +10,13 @@ transcribes each turn on Metal GPU via `mlx-audio` and emits JSON.
 
 import argparse
 import json
-import math
 import os
 import re
+import signal
 import sys
 import tempfile
+import traceback
 import uuid
-import wave
 from typing import List, Tuple
 
 import numpy as np
@@ -25,18 +25,44 @@ import soundfile as sf
 
 MODEL_ID = "cagataydev/rumble-2-flash-mlx-8bit"
 
+INDIC_LANGS = (
+    "hindi|urdu|punjabi|marathi|bengali|gujarati|tamil|telugu|kannada|malayalam|nepali|sindhi|assamese|odia"
+)
+OTHER_LANGS = (
+    "chinese|cantonese|mandarin|arabic|german|french|spanish|portuguese|indonesian|italian|korean|russian|thai|"
+    "vietnamese|japanese|turkish|malay|dutch|swedish|danish|finnish|polish|czech|filipino|persian|greek|"
+    "romanian|hungarian|macedonian|norwegian|ukrainian|hebrew"
+)
+
 # Strips Qwen3-ASR / Rumble-2-Flash language prefix tokens (e.g. "language English. ...", "language Auto ...", "language None")
+# Only known names count, so speech like "Language models are..." keeps its first words
 LANG_PREFIX_RE = re.compile(
-    r"^\s*language\s+(?P<lang>none|auto|[a-zA-Z]+)(?:\s*[.,:\-]\s*|\s+|$)",
+    rf"^\s*language\s+(?P<lang>none|auto|english|{INDIC_LANGS}|{OTHER_LANGS})"
+    r"(?:\s*<asr_text>\s*|\s*[.,:\-]\s*|\s+|$)",
     re.IGNORECASE,
 )
 
-# When in hinglish/en/hi mode, tiny (<1.6s) clips misdetected as unrelated European/CJK languages are almost always coughs/breaths
-ALLOWED_SHORT_LANGS = {"english", "hindi", "urdu", "auto", "none", ""}
+# When in hinglish/en/hi mode, tiny (<1.8s) clips misdetected as unrelated European/CJK languages are almost always coughs/breaths
+ALLOWED_SHORT_LANGS = {"english", "auto", "none", ""} | set(INDIC_LANGS.split("|"))
+SHORT_REPLIES = {
+    "yes", "yeah", "yep", "no", "nope", "ok", "okay", "sure", "right", "haan", "han", "nahi", "ji", "accha",
+}
+
+FRAME_MS = 30
+
+# Set by main() to a private copy of stdout, so library prints can't corrupt the event stream
+_event_stream = None
 
 
 def emit_event(payload: dict) -> None:
-    print(json.dumps(payload, ensure_ascii=False), flush=True)
+    print(json.dumps(payload, ensure_ascii=False), file=_event_stream or sys.stdout, flush=True)
+
+
+def isolate_event_stream() -> None:
+    global _event_stream
+    sys.stdout.flush()
+    _event_stream = os.fdopen(os.dup(1), "w", encoding="utf-8")
+    os.dup2(2, 1)
 
 
 def clean_rumble_text(raw: str, duration_sec: float = 10.0) -> str:
@@ -50,51 +76,64 @@ def clean_rumble_text(raw: str, duration_sec: float = 10.0) -> str:
         text = text[m.end() :].strip()
     if not text or text.lower() in {"none", "null", "language none"}:
         return ""
-    if duration_sec < 1.8 and detected_lang and detected_lang not in ALLOWED_SHORT_LANGS:
-        return ""
+    if duration_sec < 1.8 and detected_lang not in ALLOWED_SHORT_LANGS:
+        if re.sub(r"[^\w\s]", "", text).strip().lower() not in SHORT_REPLIES:
+            return ""
     text = re.sub(r"\s+", " ", text).strip()
     return text
 
 
-def detect_speech_turns(
-    samples: np.ndarray,
-    sr: int,
-    frame_ms: int = 30,
+def frame_rms(samples: np.ndarray, frame_len: int) -> np.ndarray:
+    num_frames = len(samples) // frame_len
+    frames = np.nan_to_num(samples[: num_frames * frame_len]).reshape(num_frames, frame_len)
+    # std rather than plain RMS, so a mic's constant DC offset doesn't read as sound
+    return np.std(frames, axis=1)
+
+
+def detect_speech_turns(samples: np.ndarray, sr: int, frame_ms: int = FRAME_MS, **options) -> List[Tuple[float, float]]:
+    if len(samples) == 0 or sr <= 0:
+        return []
+    frame_len = max(1, int(sr * frame_ms / 1000))
+    return turns_from_rms(frame_rms(samples, frame_len), frame_len / sr, len(samples) / sr, **options)
+
+
+def turns_from_rms(
+    rms: np.ndarray,
+    frame_sec: float,
+    total_sec: float,
     min_peak_rms: float = 0.003,
-    min_speech_sec: float = 0.40,
+    min_speech_sec: float = 0.24,
     pause_split_sec: float = 1.25,
     max_turn_sec: float = 22.0,
     pad_sec: float = 0.22,
 ) -> List[Tuple[float, float]]:
     """
-    Adaptive energy-based speech turn splitter:
-    - Computes per-frame RMS over 30ms frames
-    - Skips silent recordings cleanly (p98 < min_peak_rms)
+    Adaptive energy-based speech turn splitter over per-frame RMS levels:
+    - Skips silent recordings cleanly (under min_speech_sec of audio reaches min_peak_rms)
     - Anchors threshold between p10 (noise floor) and p95 (speech peak) so both quiet
       laptop mics and loud system audio split accurately on natural pauses
     - Splits uninterrupted monologues (> max_turn_sec) at their quietest dip
     """
-    total_samples = len(samples)
-    if total_samples == 0 or sr <= 0:
-        return []
-
-    total_sec = total_samples / sr
-    frame_len = max(1, int(sr * frame_ms / 1000))
-    num_frames = total_samples // frame_len
+    num_frames = len(rms)
     if num_frames == 0:
         return []
 
-    trimmed = samples[: num_frames * frame_len].reshape(num_frames, frame_len)
-    rms = np.sqrt(np.mean(trimmed * trimmed, axis=1))
+    min_speech_frames = max(1, int(round(min_speech_sec / frame_sec)))
 
-    p98 = float(np.percentile(rms, 98))
-    if p98 < min_peak_rms:
+    # Level of the loudest min_speech_sec. Whole-file percentiles alone would discard someone
+    # who speaks for only a minute of an hour-long meeting.
+    k = min(num_frames, min_speech_frames)
+    loudest = float(np.partition(rms, num_frames - k)[num_frames - k])
+    if max(float(np.percentile(rms, 98)), loudest) < min_peak_rms:
         return []
 
     p10 = float(np.percentile(rms, 10))
     p95 = float(np.percentile(rms, 95))
 
-    if p10 > p95 * 0.30:
+    if p10 > p95 * 0.30 and p95 < loudest * 0.25:
+        # p95 is still room noise: rare speech over a steady noise floor
+        thresh = max(0.0025, min(0.018, p95 + 0.14 * (loudest - p95)), p95 * 1.2)
+    elif p10 > p95 * 0.30:
         # Continuous speech clip with very little silence — keep everything active
         thresh = min(p10 * 0.85, 0.004)
     else:
@@ -104,9 +143,7 @@ def detect_speech_turns(
     if not np.any(active):
         return []
 
-    frame_sec = frame_len / sr
     pause_frames = max(1, int(round(pause_split_sec / frame_sec)))
-    min_speech_frames = max(1, int(round(min_speech_sec / frame_sec)))
 
     # Bridge short gaps (< pause_frames) between active speech frames
     raw_spans: List[Tuple[int, int]] = []
@@ -133,36 +170,25 @@ def detect_speech_turns(
     turns: List[Tuple[float, float]] = []
     max_frames = max(1, int(round(max_turn_sec / frame_sec)))
     target_min_split = max(1, int(round(6.0 / frame_sec)))
-
-    def split_span(s_idx: int, e_idx: int) -> None:
-        if (e_idx - s_idx) <= max_frames:
-            st = max(0.0, s_idx * frame_sec - pad_sec)
-            en = min(total_sec, e_idx * frame_sec + pad_sec)
-            if en - st >= 0.25:
-                turns.append((st, en))
-            return
-
-        # Search for lowest-energy frame in the middle window [s + 6s, s + max_turn_sec]
-        search_lo = s_idx + target_min_split
-        search_hi = min(e_idx - 1, s_idx + max_frames)
-        if search_lo >= search_hi:
-            mid = s_idx + max_frames
-        else:
-            # Smooth RMS over 5 frames (~150ms) to pick a genuine breath/dip
-            window = rms[search_lo:search_hi]
-            if len(window) >= 5:
-                kernel = np.ones(5) / 5.0
-                smoothed = np.convolve(window, kernel, mode="same")
-                rel = int(np.argmin(smoothed))
-            else:
-                rel = int(np.argmin(window))
-            mid = search_lo + rel
-
-        split_span(s_idx, mid)
-        split_span(mid, e_idx)
+    min_tail = max(1, int(round(2.0 / frame_sec)))
 
     for s_idx, e_idx in raw_spans:
-        split_span(s_idx, e_idx)
+        # Pad only the outer edges: padding a cut would transcribe the words around it twice
+        st = max(0.0, s_idx * frame_sec - pad_sec)
+        while e_idx - s_idx > max_frames:
+            # Quietest dip (smoothed over ~150ms) between 6s and max_turn_sec into the span
+            search_lo = s_idx + target_min_split
+            search_hi = min(e_idx - min_tail, s_idx + max_frames)
+            if search_lo >= search_hi:
+                mid = s_idx + max_frames
+            else:
+                window = np.pad(rms[search_lo:search_hi], 2, mode="edge")
+                mid = search_lo + int(np.argmin(np.convolve(window, np.ones(5) / 5.0, mode="valid")))
+            cut = mid * frame_sec
+            turns.append((st, cut))
+            st = cut
+            s_idx = mid
+        turns.append((st, min(total_sec, e_idx * frame_sec + pad_sec)))
 
     # Merge tiny neighboring turns (<2.2s gap) if combined length stays <= max_turn_sec
     # so Rumble-2-Flash always gets full conversational context for Hinglish accuracy
@@ -180,11 +206,45 @@ def detect_speech_turns(
     return coalesced
 
 
-def load_mono_16k(wav_path: str) -> Tuple[np.ndarray, int]:
-    data, sr = sf.read(wav_path, dtype="float32", always_2d=False)
-    if data.ndim > 1:
-        data = np.mean(data, axis=1)
-    return data, sr
+def to_mono(data: np.ndarray) -> np.ndarray:
+    return data[:, 0] if data.shape[1] == 1 else np.mean(data, axis=1)
+
+
+def scan_turns(wav: sf.SoundFile) -> List[Tuple[float, float]]:
+    """Reads a minute at a time so hours-long meetings never sit in memory whole."""
+    sr = wav.samplerate
+    frame_len = max(1, int(sr * FRAME_MS / 1000))
+    levels: List[np.ndarray] = []
+    total = 0
+    while True:
+        data = wav.read(frame_len * 2000, dtype="float32", always_2d=True)
+        if len(data) == 0:
+            break
+        total += len(data)
+        levels.append(frame_rms(to_mono(data), frame_len))
+    if not levels:
+        return []
+    return turns_from_rms(np.concatenate(levels), frame_len / sr, total / sr)
+
+
+def release_gpu_cache() -> None:
+    try:
+        import mlx.core as mx
+
+        mx.clear_cache()
+    except Exception:
+        pass
+
+
+def generate_text(model, chunk_path: str, kwargs: dict) -> str:
+    try:
+        res = model.generate(chunk_path, **kwargs)
+    except TypeError:
+        if not kwargs:
+            raise
+        # Fallback if a specific mlx-audio version doesn't accept language kwarg
+        res = model.generate(chunk_path)
+    return res.text if hasattr(res, "text") else str(res)
 
 
 def transcribe_stem(
@@ -194,41 +254,52 @@ def transcribe_stem(
     language: str,
     tmp_dir: str,
 ) -> List[dict]:
-    samples, sr = load_mono_16k(wav_path)
-    turns = detect_speech_turns(samples, sr)
+    if os.path.getsize(wav_path) == 0:
+        return []
+    try:
+        wav = sf.SoundFile(wav_path)
+    except Exception as err:
+        raise RuntimeError(f"Could not read the {speaker} audio: {err}") from err
+    with wav:
+        return transcribe_wav(model, wav, speaker, language, tmp_dir)
+
+
+def transcribe_wav(model, wav: sf.SoundFile, speaker: str, language: str, tmp_dir: str) -> List[dict]:
+    sr = wav.samplerate
+    turns = scan_turns(wav)
     if not turns:
         return []
 
     segments: List[dict] = []
     total = len(turns)
-    lang_arg = None
+    failed = 0
+    last_error = None
+    kwargs = {}
     if language == "en":
-        lang_arg = "English"
+        kwargs["language"] = "English"
     elif language == "hi":
-        lang_arg = "Hindi"
+        kwargs["language"] = "Hindi"
 
     for idx, (st, en) in enumerate(turns):
-        s_i = max(0, int(round(st * sr)))
-        e_i = min(len(samples), int(round(en * sr)))
-        chunk = samples[s_i:e_i]
-        if len(chunk) < int(0.2 * sr):
-            continue
+        wav.seek(int(round(st * sr)))
+        chunk = to_mono(wav.read(int(round((en - st) * sr)), dtype="float32", always_2d=True))
 
         chunk_path = os.path.join(tmp_dir, f"{speaker}_{idx:04d}.wav")
         sf.write(chunk_path, chunk, sr, subtype="PCM_16")
 
-        kwargs = {}
-        if lang_arg:
-            kwargs["language"] = lang_arg
+        text = ""
+        for attempt in (1, 2):
+            try:
+                text = clean_rumble_text(generate_text(model, chunk_path, kwargs), duration_sec=(en - st))
+                break
+            except Exception as err:
+                print(f"{speaker} turn at {st:.1f}s failed (attempt {attempt}): {err}", file=sys.stderr)
+                if attempt == 2:
+                    failed += 1
+                    last_error = err
+        os.remove(chunk_path)
+        release_gpu_cache()
 
-        try:
-            res = model.generate(chunk_path, **kwargs)
-        except TypeError:
-            # Fallback if a specific mlx-audio version doesn't accept language kwarg
-            res = model.generate(chunk_path)
-
-        raw_text = res.text if hasattr(res, "text") else str(res)
-        text = clean_rumble_text(raw_text, duration_sec=(en - st))
         if text:
             segments.append(
                 {
@@ -252,6 +323,10 @@ def transcribe_stem(
                 }
             )
 
+    # One bad turn shouldn't cost the meeting, but a transcript with big holes must not look complete
+    if failed == total or failed > max(1, total // 10):
+        raise RuntimeError(f"{failed} of {total} {speaker} turns failed to transcribe: {last_error}")
+
     return segments
 
 
@@ -264,9 +339,16 @@ def main() -> int:
     parser.add_argument("--out", required=True, help="Output JSON path")
     args = parser.parse_args()
 
+    isolate_event_stream()
+    # Exit through the normal path on terminate so the temp audio is deleted
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+
+    for path in (args.mic, args.system):
+        if path and not os.path.exists(path):
+            raise RuntimeError(f"Audio file is missing: {path}")
+
     emit_event({"type": "status", "stage": "loading", "detail": "Loading Rumble-2-Flash (Metal GPU)…"})
 
-    # Suppress noisy HF progress bars on stdout so NDJSON stays spotless
     os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
     from mlx_audio.stt import load
 
@@ -276,7 +358,7 @@ def main() -> int:
     sys_segments: List[dict] = []
 
     with tempfile.TemporaryDirectory(prefix="oatmeal-rumble-") as tmp_dir:
-        if args.mic and os.path.exists(args.mic):
+        if args.mic:
             emit_event(
                 {
                     "type": "status",
@@ -286,7 +368,7 @@ def main() -> int:
             )
             mic_segments = transcribe_stem(model, args.mic, "you", args.language, tmp_dir)
 
-        if args.system and os.path.exists(args.system):
+        if args.system:
             emit_event(
                 {
                     "type": "status",
@@ -315,4 +397,10 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except Exception as err:
+        traceback.print_exc()
+        # The app shows only the end of stderr, so finish with the reason
+        print(f"\n{type(err).__name__}: {str(err)[:200]}", file=sys.stderr, flush=True)
+        raise SystemExit(1)

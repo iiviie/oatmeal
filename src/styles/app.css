@@ -1,4 +1,5 @@
 /*
+ * The meeting is a page lying on the desk; the sidebar and player are the desk.
  * One grid: a 52px top row and a 56px bottom row shared by the sidebar and the
  * detail pane, and one centred column shared by the top row, content and player.
  */
@@ -6,7 +7,7 @@
   display: flex;
   height: 100%;
   width: 100%;
-  background: var(--bg-canvas);
+  background: var(--bg-desk);
 }
 
 .sidebar {
@@ -16,15 +17,31 @@
   display: flex;
   flex-direction: column;
   background: var(--bg-sidebar);
-  border-right: 1px solid var(--line);
 }
 
 .detail-pane {
   flex: 1;
   min-width: 0;
   position: relative;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
+  padding-right: var(--sheet-gap);
+}
+
+/* The page. It grows to the bottom edge whenever there is no player. */
+.detail-pane::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: var(--sheet-gap) var(--sheet-gap) var(--sheet-gap) 0;
+  border-radius: var(--radius-lg);
+  background: var(--bg-canvas);
+  box-shadow: inset 0 0 0 1px rgba(245, 228, 204, 0.045);
+}
+
+.detail-pane:has(> .player)::before {
+  bottom: var(--bottom-h);
 }
 
 .column {
@@ -49,7 +66,6 @@
 .player {
   height: var(--bottom-h);
   flex-shrink: 0;
-  border-top: 1px solid var(--line);
 }
 
 /* ── Shared controls ─────────────────────────────────────────── */
@@ -76,7 +92,7 @@
 
 .btn.primary {
   background: var(--accent-fill);
-  color: #fff;
+  color: var(--on-accent);
 }
 
 .btn.primary:hover:not(:disabled) {
@@ -264,7 +280,7 @@
 }
 
 .group-label {
-  padding: 12px 10px 4px;
+  padding: 18px 10px 6px;
   font-size: 12px;
   color: var(--ink-3);
 }
@@ -279,14 +295,17 @@
   border-radius: var(--radius);
   text-align: left;
   font-size: 13px;
+  color: var(--ink-2);
 }
 
 .meeting-row:hover {
   background: var(--fill-weak);
+  color: var(--ink);
 }
 
 .meeting-row.selected {
   background: var(--fill);
+  color: var(--ink);
 }
 
 .meeting-row:focus-visible {
@@ -353,6 +372,43 @@
   justify-content: space-between;
 }
 
+/* The two sides of a meeting are words on the page, not a control */
+.topbar .segmented {
+  gap: 20px;
+  padding: 0;
+  background: none;
+}
+
+.topbar .seg {
+  position: relative;
+  height: 28px;
+  padding: 0;
+  border-radius: 3px;
+  font-weight: 500;
+  color: var(--ink-3);
+}
+
+.topbar .seg:hover,
+.topbar .seg.active {
+  background: none;
+  color: var(--ink);
+}
+
+.topbar .seg.active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 2px;
+  height: 1.5px;
+  border-radius: 1px;
+  background: var(--accent);
+}
+
+.topbar .icon-btn:not(:hover, [aria-expanded='true']) {
+  color: var(--ink-3);
+}
+
 .topbar-actions {
   display: flex;
   gap: 4px;
@@ -370,8 +426,8 @@
   position: absolute;
   z-index: 60;
   top: 46px;
-  left: 50%;
-  width: min(var(--column-w), 100% - 2 * var(--gutter));
+  left: calc(50% - var(--sheet-gap) / 2);
+  width: min(var(--column-w), 100% - 2 * var(--gutter) - var(--sheet-gap));
   transform: translateX(-50%);
   display: flex;
   justify-content: flex-end;
@@ -440,7 +496,7 @@
   overflow-y: auto;
   /* Equal gutters keep this column in line with the top row and the player */
   scrollbar-gutter: stable both-edges;
-  padding-bottom: 32px;
+  padding: 24px 0 56px;
 }
 
 .detail-scroll > .column {
@@ -450,22 +506,22 @@
 .title-input {
   display: block;
   width: 100%;
-  height: 28px;
+  min-height: 38px;
   border: none;
   outline: none;
+  resize: none;
+  overflow: hidden;
+  field-sizing: content;
   background: none;
   font-family: var(--font-display);
-  font-size: 22px;
-  font-weight: 600;
-  line-height: 28px;
-  letter-spacing: -0.015em;
+  font-size: 30px;
+  font-weight: 500;
+  line-height: 38px;
+  letter-spacing: -0.012em;
+  text-wrap: pretty;
   color: var(--ink);
+  caret-color: var(--accent);
   user-select: text;
-  text-overflow: ellipsis;
-}
-
-.title-input:focus {
-  box-shadow: 0 1px 0 var(--accent);
 }
 
 .title-input::placeholder {
@@ -473,7 +529,7 @@
 }
 
 .detail-meta {
-  margin: 4px 0 24px;
+  margin: 8px 0 36px;
   font-size: 13px;
   line-height: 20px;
   color: var(--ink-3);
@@ -515,8 +571,10 @@
 
 .empty-title {
   font-family: var(--font-display);
-  font-size: 17px;
-  font-weight: 600;
+  font-size: 26px;
+  font-weight: 500;
+  line-height: 34px;
+  letter-spacing: -0.01em;
 }
 
 .empty-body {
@@ -604,16 +662,16 @@
 .transcript-turn {
   position: relative;
   display: grid;
-  grid-template-columns: 52px minmax(0, 1fr) 44px;
-  margin: 0 -10px;
-  padding: 3px 10px;
+  grid-template-columns: 60px minmax(0, 1fr) 52px;
+  margin: 0 -12px;
+  padding: 3px 12px;
   border-radius: var(--radius);
-  font-size: 14px;
-  line-height: 22px;
+  font-size: 15px;
+  line-height: 24px;
 }
 
 .transcript-turn.starts:not(:first-child) {
-  margin-top: 12px;
+  margin-top: 14px;
 }
 
 .transcript-turn:hover {
@@ -635,7 +693,7 @@
 }
 
 .room .transcript-turn {
-  grid-template-columns: 84px minmax(0, 1fr) 44px;
+  grid-template-columns: 92px minmax(0, 1fr) 52px;
 }
 
 .speaker-label {
@@ -645,7 +703,7 @@
 
 .person-label {
   max-width: 100%;
-  height: 22px;
+  height: 24px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -674,15 +732,15 @@
   outline: none;
 }
 
-/* Soft, equally bright hues, so people are easy to follow without shouting */
-.speaker-label.person-1 { color: #9cc3ff; }
-.speaker-label.person-2 { color: #f0b48a; }
-.speaker-label.person-3 { color: #9ad6b0; }
-.speaker-label.person-4 { color: #d9b0ee; }
-.speaker-label.person-5 { color: #e6d083; }
-.speaker-label.person-6 { color: #f2a6b8; }
-.speaker-label.person-7 { color: #8fd5da; }
-.speaker-label.person-8 { color: #c3c9a0; }
+/* Equally bright dyes, warm and cool in turn, so neighbours never look alike */
+.speaker-label.person-1 { color: #e8b97c; }
+.speaker-label.person-2 { color: #97c3cc; }
+.speaker-label.person-3 { color: #b3c892; }
+.speaker-label.person-4 { color: #d3b1dd; }
+.speaker-label.person-5 { color: #e2a896; }
+.speaker-label.person-6 { color: #a9bbea; }
+.speaker-label.person-7 { color: #e3d596; }
+.speaker-label.person-8 { color: #e5a9c0; }
 
 .transcript-turn-text {
   user-select: text;
@@ -692,7 +750,7 @@
 .turn-timestamp {
   justify-self: end;
   align-self: start;
-  height: 22px;
+  height: 24px;
   font-size: 12px;
   color: var(--ink-3);
   opacity: 0;
@@ -710,23 +768,25 @@
 
 /* ── Notes ───────────────────────────────────────────────────── */
 .notes-article {
-  font-size: 14px;
-  line-height: 22px;
+  font-family: var(--font-read);
+  font-size: 16px;
+  line-height: 26px;
   user-select: text;
   overflow-wrap: anywhere;
 }
 
 .notes-h2,
 .notes-h3 {
-  font-size: 14px;
+  font-family: var(--font-display);
+  font-size: 19px;
   font-weight: 600;
-  line-height: 22px;
-  margin: 24px 0 6px;
+  line-height: 26px;
+  margin: 36px 0 10px;
 }
 
 .notes-h3 {
-  margin-top: 16px;
-  color: var(--ink-2);
+  font-size: 16px;
+  margin: 24px 0 6px;
 }
 
 .notes-article > :first-child {
@@ -734,29 +794,30 @@
 }
 
 .notes-p {
-  margin-bottom: 10px;
+  margin-bottom: 14px;
+  text-wrap: pretty;
 }
 
 .notes-list {
   list-style: none;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  margin-bottom: 12px;
+  gap: 6px;
+  margin-bottom: 16px;
 }
 
 .notes-bullet,
 .notes-numbered,
 .notes-check-label {
   position: relative;
-  padding-left: 22px;
+  padding-left: 26px;
 }
 
 .notes-bullet::before {
   content: '';
   position: absolute;
   left: 5px;
-  top: 9px;
+  top: 11px;
   width: 4px;
   height: 4px;
   border-radius: 50%;
@@ -765,7 +826,7 @@
 
 .notes-bullet.nested,
 .notes-numbered.nested {
-  margin-left: 22px;
+  margin-left: 26px;
   color: var(--ink-2);
 }
 
@@ -776,8 +837,8 @@
 }
 
 .notes-quote {
-  margin-bottom: 12px;
-  padding-left: 20px;
+  margin-bottom: 16px;
+  padding-left: 24px;
   border-left: 2px solid var(--fill-strong);
   color: var(--ink-2);
 }
@@ -799,9 +860,9 @@
 .notes-checkbox {
   position: absolute;
   left: 0;
-  top: 4px;
-  width: 14px;
-  height: 14px;
+  top: 5px;
+  width: 16px;
+  height: 16px;
   appearance: none;
   border: 1.5px solid var(--ink-3);
   border-radius: 4px;
@@ -809,9 +870,9 @@
 }
 
 .notes-checkbox:checked {
-  border-color: var(--accent-fill);
-  background: var(--accent-fill)
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 6.2 5 8.6l4.5-5'/%3E%3C/svg%3E")
+  border-color: var(--ink-3);
+  background: var(--ink-3)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%231b1816' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 6.2 5 8.6l4.5-5'/%3E%3C/svg%3E")
     center / 11px no-repeat;
 }
 
@@ -824,11 +885,13 @@
   border-radius: 4px;
   background: var(--fill);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .note-ts-chip {
-  margin-left: 4px;
+  margin-left: 6px;
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
   font-size: 12px;
   color: var(--ink-3);
 }
@@ -839,9 +902,10 @@
 
 .notes-textarea {
   display: block;
-  width: 100%;
+  width: calc(100% + 32px);
   min-height: 320px;
-  padding: 12px;
+  margin: 0 -16px;
+  padding: 14px 15px;
   border: 1px solid transparent;
   border-radius: var(--radius-lg);
   outline: none;
@@ -849,19 +913,20 @@
   field-sizing: content;
   background: var(--fill-weak);
   color: var(--ink);
-  font-family: inherit;
-  font-size: 14px;
-  line-height: 22px;
+  caret-color: var(--accent);
+  font-family: var(--font-read);
+  font-size: 16px;
+  line-height: 26px;
   user-select: text;
 }
 
 .notes-textarea:focus {
-  border-color: var(--accent);
+  border-color: var(--fill-strong);
 }
 
 .notes-editor-bar {
   position: sticky;
-  bottom: -32px;
+  bottom: -56px;
   padding: 12px 0;
   display: flex;
   align-items: center;
@@ -1003,22 +1068,23 @@
 .live {
   display: flex;
   flex-direction: column;
-  gap: 28px;
+  gap: 36px;
 }
 
 .live-timer {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 18px;
   font-family: var(--font-display);
-  font-size: 40px;
-  font-weight: 500;
-  line-height: 48px;
+  font-size: 64px;
+  font-weight: 400;
+  line-height: 72px;
+  letter-spacing: -0.02em;
 }
 
 .live-timer .record-dot {
-  width: 10px;
-  height: 10px;
+  width: 14px;
+  height: 14px;
 }
 
 .meters {
@@ -1167,7 +1233,7 @@
 }
 
 .mac-toggle.on {
-  background: var(--accent-fill);
+  background: #c08a3e;
 }
 
 .mac-toggle-knob {
@@ -1191,7 +1257,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.5);
+  background: rgba(8, 6, 4, 0.6);
   animation: fade-in 120ms ease-out;
   -webkit-app-region: no-drag;
 }
@@ -1257,15 +1323,15 @@
 
 .setup-title {
   font-family: var(--font-display);
-  font-size: 22px;
-  font-weight: 600;
-  line-height: 28px;
-  letter-spacing: -0.015em;
+  font-size: 30px;
+  font-weight: 500;
+  line-height: 38px;
+  letter-spacing: -0.012em;
 }
 
 .setup-list {
   list-style: none;
-  margin: 16px 0 0;
+  margin: 20px 0 0;
   border-bottom: 1px solid var(--line);
 }
 
@@ -1288,7 +1354,7 @@
 @media (max-width: 900px) {
   :root {
     --sidebar-w: 216px;
-    --gutter: 24px;
+    --gutter: 28px;
   }
 
   .player .column {

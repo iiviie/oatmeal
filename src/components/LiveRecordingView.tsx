@@ -156,8 +156,8 @@ export const LiveRecordingView: React.FC<LiveRecordingViewProps> = ({
     <div className="detail-scroll">
       <div className="column">
         <div>
-          <input
-            type="text"
+          <textarea
+            rows={1}
             className="title-input"
             value={titleDraft}
             placeholder="Untitled meeting"
@@ -170,12 +170,13 @@ export const LiveRecordingView: React.FC<LiveRecordingViewProps> = ({
             onChange={(e) => {
               titleDirty.current = true;
               titleEdited.current = true;
-              setTitleDraft(e.target.value);
+              setTitleDraft(e.target.value.replace(/\s*\n\s*/g, ' '));
             }}
             onBlur={commitTitle}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing) return;
               if (e.key === 'Enter') {
+                e.preventDefault();
                 e.currentTarget.blur();
               } else if (e.key === 'Escape') {
                 titleDirty.current = false;

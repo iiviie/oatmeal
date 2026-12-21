@@ -1,43 +1,48 @@
 :root {
   color-scheme: dark;
 
-  /* Neutral graphite, one blue. Red only means recording or delete. */
-  --bg-canvas: #1c1c1e;
-  --bg-sidebar: #161618;
-  --bg-panel: #27272a;
+  /* A lit page on a dark desk. Brown is only a trace; the warmth is in the ink. */
+  --bg-desk: #12100e;
+  --bg-canvas: #1b1816;
+  --bg-sidebar: var(--bg-desk);
+  --bg-panel: #292521;
 
-  --fill-weak: rgba(255, 255, 255, 0.055);
-  --fill: rgba(255, 255, 255, 0.09);
-  --fill-strong: rgba(255, 255, 255, 0.14);
-  --fill-stronger: rgba(255, 255, 255, 0.2);
-  --line: rgba(255, 255, 255, 0.08);
+  --fill-weak: rgba(245, 228, 204, 0.05);
+  --fill: rgba(245, 228, 204, 0.085);
+  --fill-strong: rgba(245, 228, 204, 0.14);
+  --fill-stronger: rgba(245, 228, 204, 0.21);
+  --line: rgba(245, 228, 204, 0.085);
 
-  --ink: #ececef;
-  --ink-2: #b0b0b6;
-  --ink-3: #909097;
-  --ink-4: #55555b;
+  --ink: #f0e8dc;
+  --ink-2: #bfb4a6;
+  --ink-3: #998e81;
+  --ink-4: #5a5148;
 
-  --accent: #6aa5ff;
-  --accent-text: #8ab8ff;
-  --accent-mid: rgba(106, 165, 255, 0.5);
-  --accent-soft: rgba(106, 165, 255, 0.12);
-  --accent-fill: #3873d9;
-  --accent-fill-hover: #3069cc;
+  /* Honey marks where you are: focus, playback, links. Oat fills the main action. */
+  --accent: #e2ac5f;
+  --accent-text: #ebbd7a;
+  --accent-mid: rgba(226, 172, 95, 0.5);
+  --accent-soft: rgba(226, 172, 95, 0.1);
+  --accent-fill: #e9dfd0;
+  --accent-fill-hover: #f7efe3;
+  --on-accent: #1b1816;
 
-  --red: #f2564d;
-  --red-text: #ff8a82;
-  --red-fill: #c93c34;
-  --red-fill-hover: #b8342d;
-  --amber: #e6b566;
-  --green: #6cc48a;
+  /* Red only means recording or delete */
+  --red: #ff4b3e;
+  --red-text: #ff8d80;
+  --red-fill: #cf352b;
+  --red-fill-hover: #bd2c23;
+  --amber: #ebbd7a;
+  --green: #a3bf86;
 
-  --shadow: 0 16px 40px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.09);
+  --shadow: 0 18px 48px rgba(8, 6, 4, 0.6), 0 0 0 1px rgba(245, 228, 204, 0.1);
 
   --radius: 7px;
-  --radius-lg: 10px;
+  --radius-lg: 11px;
 
   --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif;
-  --font-display: 'SF Pro Display', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-display: ui-serif, 'New York', Georgia, serif;
+  --font-read: ui-serif, 'New York', Georgia, serif;
   --font-mono: 'SF Mono', ui-monospace, Menlo, monospace;
 
   --ease: cubic-bezier(0.2, 0, 0, 1);
@@ -47,8 +52,9 @@
   --bottom-h: 56px;
   --sidebar-w: 248px;
   --inset: 10px;
-  --gutter: 36px;
-  --column-w: 680px;
+  --gutter: 44px;
+  --column-w: 656px;
+  --sheet-gap: 6px;
 }
 
 * {
@@ -65,7 +71,7 @@ body,
   overflow: hidden;
   font-family: var(--font-sans);
   color: var(--ink);
-  background: var(--bg-canvas);
+  background: var(--bg-desk);
   -webkit-font-smoothing: antialiased;
   user-select: none;
 }
@@ -87,6 +93,10 @@ button {
   cursor: default;
 }
 
+::selection {
+  background: rgba(226, 172, 95, 0.3);
+}
+
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -104,14 +114,14 @@ button {
 
 ::-webkit-scrollbar-thumb {
   min-height: 32px;
-  background: rgba(255, 255, 255, 0.24);
+  background: rgba(245, 228, 204, 0.2);
   background-clip: padding-box;
   border: 2px solid transparent;
   border-radius: 99px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(255, 255, 255, 0.4);
+  background-color: rgba(245, 228, 204, 0.36);
 }
 
 @media (prefers-reduced-motion: reduce) {

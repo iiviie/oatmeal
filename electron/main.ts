@@ -1,6 +1,7 @@
 import {
   app,
   BrowserWindow,
+  dialog,
   ipcMain,
   Menu,
   nativeTheme,
@@ -31,6 +32,7 @@ import {
   RecordingRecord,
   TranscriptData,
   TranscriptionProgress,
+  TranscriptionSetup,
   WatcherStatus,
 } from '../shared/types';
 import { inspectBrowsersForMeet, resetBrowserDenials } from './browserInspector';
@@ -42,9 +44,12 @@ import {
 } from './ipcGuards';
 import { MeetingDetector, NativeSnapshot } from './meetingDetector';
 import {
+  buildNotesPromptForCopy,
   getNotesAgentAvailability,
   isGenericTitle,
   NotesGeneratorService,
+  refreshNotesAgentAvailability,
+  resolveNotesAgent,
 } from './notesGenerator';
 import { NativeRecorder } from './recorder';
 import { LocalStorage } from './storage';
@@ -85,6 +90,50 @@ function isPackagedMacApp(): boolean {
   return process.platform === 'darwin' && process.execPath.includes('.app/Contents/MacOS/Oatmeal');
 }
 
+/** A mounted DMG or a quarantined copy: permissions and login items would not stick there. */
+export function isTemporaryAppLocation(execPath: string, bundleWritable: boolean): boolean {
+  if (execPath.includes('/AppTranslocation/')) return true;
+  return execPath.startsWith('/Volumes/') && !bundleWritable;
+}
+
+function runsFromTemporaryLocation(): boolean {
+  if (!isPackagedMacApp()) return false;
+  let writable = true;
+  try {
+    fs.accessSync(path.resolve(process.execPath, '../../..'), fs.constants.W_OK);
+  } catch {
+    writable = false;
+  }
+  return isTemporaryAppLocation(process.execPath, writable);
+}
+
+/** Returns true when the app is moving and will relaunch itself. */
+async function offerMoveToApplications(): Promise<boolean> {
+  if (!runsFromTemporaryLocation()) return false;
+  const { response } = await dialog.showMessageBox({
+    type: 'question',
+    message: 'Move Oatmeal to your Applications folder?',
+    detail:
+      'Oatmeal is running from a temporary location, so macOS may forget its permissions. Moving it fixes that.',
+    buttons: ['Move to Applications', 'Not Now'],
+    defaultId: 0,
+    cancelId: 1,
+  });
+  if (response !== 0) return false;
+  try {
+    if (app.moveToApplicationsFolder()) return true;
+  } catch (err) {
+    console.error('Could not move to Applications:', err);
+  }
+  await dialog.showMessageBox({
+    type: 'info',
+    message: 'Oatmeal could not be moved',
+    detail: 'Quit Oatmeal, then drag it into your Applications folder in Finder.',
+    buttons: ['OK'],
+  });
+  return false;
+}
+
 function formatTimerShort(sec: number): string {
   const s = Math.max(0, Math.floor(sec));
   const m = Math.floor(s / 60);
@@ -104,25 +153,6 @@ function folderHasAudio(folderPath: string): boolean {
   return ['mixed.wav', 'system.wav', 'mic.wav'].some((name) =>
     hasAudioData(path.join(folderPath, name))
   );
-}
-
-/** Estimates length from file size, since an interrupted WAV has no valid data length. */
-function estimateWavDuration(filePath: string): number {
-  try {
-    const fd = fs.openSync(filePath, 'r');
-    try {
-      const head = Buffer.alloc(8192);
-      const read = fs.readSync(fd, head, 0, head.length, 0);
-      const fmt = head.subarray(0, read).indexOf('fmt ');
-      if (fmt < 0 || fmt + 20 > read) return 0;
-      const byteRate = head.readUInt32LE(fmt + 16);
-      return byteRate > 0 ? Math.max(0, fs.fstatSync(fd).size - 44) / byteRate : 0;
-    } finally {
-      fs.closeSync(fd);
-    }
-  } catch {
-    return 0;
-  }
 }
 
 class OatmealApp {
@@ -147,6 +177,12 @@ class OatmealApp {
   private recorderWatchdog: NodeJS.Timeout | null = null;
   private transcriptionQueue: Promise<unknown> = Promise.resolve();
   private transcribing = false;
+  private transcriptionSetup: TranscriptionSetup = { stage: 'idle' };
+  private preparePromise: Promise<void> | null = null;
+  private agentRefresh: Promise<void> | null = null;
+  private lastAgentRefreshTs = 0;
+  private permissionQueue: Promise<unknown> = Promise.resolve();
+  private runningBrowsers: string[] = [];
   private initialized = false;
 
   private permissions: PermissionsState = {
@@ -188,7 +224,8 @@ class OatmealApp {
     this.transcriber = new TranscriberService(app.getPath('userData'));
     this.helperPath = resolveHelperBinary();
     this.recorder = new NativeRecorder(this.helperPath);
-    this.applyLoginItemSetting(this.storage.getSettings().openAtLogin);
+    const { openAtLogin, setupCompleted } = this.storage.getSettings();
+    if (setupCompleted !== false) this.applyLoginItemSetting(openAtLogin);
     this.recoverInterruptedRecordings();
 
     this.recorder.on('unexpected-exit', () => this.handleRecorderExit());
@@ -209,6 +246,7 @@ class OatmealApp {
     this.createMainWindow();
     this.createAlertWindow();
     this.initialized = true;
+    void this.refreshNotesAgents();
 
     await this.refreshPermissions();
     this.startNativeWatcher();
@@ -335,7 +373,7 @@ class OatmealApp {
   }
 
   private applyLoginItemSetting(openAtLogin: boolean): void {
-    if (!isPackagedMacApp()) return;
+    if (!isPackagedMacApp() || runsFromTemporaryLocation()) return;
     try {
       app.setLoginItemSettings({
         openAtLogin,
@@ -367,12 +405,13 @@ class OatmealApp {
     win.once('ready-to-show', () => {
       const openedHidden =
         process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAsHidden;
-      if (!openedHidden) {
+      if (!openedHidden || this.storage.getSettings().setupCompleted === false) {
         win.show();
       }
     });
     win.on('focus', () => {
       void this.refreshPermissions();
+      if (Date.now() - this.lastAgentRefreshTs > 10_000) void this.refreshNotesAgents();
     });
     win.on('close', (e) => {
       // Keep running quietly as a background menu bar daemon unless user explicitly quits
@@ -594,10 +633,17 @@ class OatmealApp {
         );
       });
     const inspectIntervalMs = hasActiveBrowserAudio ? 800 : 2200;
+    this.runningBrowsers = snapshot.runningMeetingApps.filter(
+      (b) => !b.toLowerCase().includes('slack')
+    );
+    // Reading tabs triggers a macOS prompt, so first-run setup asks for it instead
+    const mayInspect =
+      settings.setupCompleted !== false || this.permissions.automation === 'authorized';
     const shouldInspectBrowsers =
+      mayInspect &&
       !this.inspectingBrowsers &&
       now - this.lastBrowserInspectTs >= inspectIntervalMs &&
-      snapshot.runningMeetingApps.some((b) => !b.toLowerCase().includes('slack'));
+      this.runningBrowsers.length > 0;
 
     if (shouldInspectBrowsers) {
       this.inspectingBrowsers = true;
@@ -849,18 +895,9 @@ class OatmealApp {
 
   private recoverInterruptedRecordings(): void {
     try {
-      for (const rec of this.storage.listRecordings()) {
-        if (rec.durationSec > 0) continue;
-        const audio = rec.files.mixed || rec.files.system || rec.files.mic;
-        const durationSec = audio ? estimateWavDuration(audio) : 0;
-        if (durationSec <= 0) continue;
-        this.storage.saveRecording({
-          ...rec,
-          durationSec,
-          endedAt: rec.startedAt + Math.round(durationSec * 1000),
-        });
-        this.logDetector(`Recovered interrupted recording ${rec.id}`);
-      }
+      const pending = this.storage.recoverInterruptedRecordings();
+      this.broadcastState();
+      if (pending > 0) setTimeout(() => this.recoverInterruptedRecordings(), 20_000).unref();
     } catch (err) {
       this.logDetector(`Recording recovery failed: ${String(err)}`);
     }
@@ -1124,32 +1161,9 @@ class OatmealApp {
       if (transcript.segments.length > 0) {
         const latestSettings = this.storage.getSettings();
         if (latestSettings.autoGenerateNotes && latestSettings.notesAgentProvider !== 'off') {
-          this.logDetector(
-            `Auto-triggering notes agent (${latestSettings.notesAgentProvider}) for ${recordingId}`
-          );
-          // Re-transcribing must not replace notes that already exist
-          if (!this.storage.findRecordingById(recordingId)?.notes?.markdown.trim()) {
-            void this.runNotesGeneration(recordingId);
-          }
-        } else if (latestSettings.notesWebhookUrl.trim()) {
-          // Fire passive webhook notification even if CLI notes agent is off
-          const refreshed = this.storage.findRecordingById(recordingId);
-          if (refreshed) {
-            void this.notesGenerator
-              .notifyWebhookIfConfigured(refreshed, latestSettings)
-              .then((wh) => {
-                if (wh?.markdown) {
-                  const latest = this.storage.findRecordingById(recordingId);
-                  if (!latest || latest.notes?.markdown.trim()) return;
-                  if (wh.title && isGenericTitle(latest.title)) {
-                    this.storage.renameRecording(recordingId, wh.title);
-                  }
-                  this.storage.saveNotes(recordingId, wh.markdown, 'Webhook');
-                  this.broadcastState();
-                }
-              })
-              .catch((e) => this.logDetector(`Webhook notify error: ${String(e)}`));
-          }
+          void this.autoGenerateNotes(recordingId);
+        } else {
+          this.notifyPassiveWebhook(recordingId);
         }
       }
 
@@ -1169,6 +1183,52 @@ class OatmealApp {
     }
   }
 
+  /** Fires the webhook even when no notes agent runs. */
+  private notifyPassiveWebhook(recordingId: string): void {
+    const settings = this.storage.getSettings();
+    if (!settings.notesWebhookUrl.trim()) return;
+    const record = this.storage.findRecordingById(recordingId);
+    if (!record) return;
+    void this.notesGenerator
+      .notifyWebhookIfConfigured(record, settings)
+      .then((wh) => {
+        if (!wh?.markdown) return;
+        const latest = this.storage.findRecordingById(recordingId);
+        if (!latest || latest.notes?.markdown.trim()) return;
+        if (wh.title && isGenericTitle(latest.title)) {
+          this.storage.renameRecording(recordingId, wh.title);
+        }
+        this.storage.saveNotes(recordingId, wh.markdown, 'Webhook');
+        this.broadcastState();
+      })
+      .catch((e) => this.logDetector(`Webhook notify error: ${String(e)}`));
+  }
+
+  private usableNotesAgent(settings: AppSettings): 'codex' | 'claude' | 'webhook' | null {
+    const available = getNotesAgentAvailability();
+    const agent = resolveNotesAgent(settings.notesAgentProvider, available);
+    if (agent === 'codex' && !available.codexAvailable) return null;
+    if (agent === 'claude' && !available.claudeAvailable) return null;
+    if (agent === 'webhook' && !settings.notesWebhookUrl.trim()) return null;
+    return agent;
+  }
+
+  private async autoGenerateNotes(recordingId: string): Promise<void> {
+    // Re-transcribing must not replace notes that already exist
+    if (this.storage.findRecordingById(recordingId)?.notes?.markdown.trim()) return;
+    if (!this.usableNotesAgent(this.storage.getSettings())) await this.refreshNotesAgents();
+
+    const agent = this.usableNotesAgent(this.storage.getSettings());
+    if (agent) {
+      this.logDetector(`Auto-triggering notes agent (${agent}) for ${recordingId}`);
+      await this.runNotesGeneration(recordingId);
+      return;
+    }
+    // Not an error: the notes panel offers the options while notes are empty
+    this.logDetector(`No usable notes agent for ${recordingId}`);
+    this.notifyPassiveWebhook(recordingId);
+  }
+
   private async runNotesGeneration(recordingId: string): Promise<RecordingRecord | null> {
     const running = this.activeNotesJobs.get(recordingId);
     if (running && running.status !== 'error') {
@@ -1178,12 +1238,16 @@ class OatmealApp {
     if (!record) return null;
 
     const settings = this.storage.getSettings();
+    const provider =
+      settings.notesAgentProvider === 'auto'
+        ? this.usableNotesAgent(settings)
+        : settings.notesAgentProvider;
     const providerLabel =
-      settings.notesAgentProvider === 'codex'
+      provider === 'codex'
         ? 'Codex'
-        : settings.notesAgentProvider === 'claude'
+        : provider === 'claude'
           ? 'Claude Code'
-          : settings.notesAgentProvider === 'webhook'
+          : provider === 'webhook'
             ? 'Webhook'
             : 'Notes Agent';
 
@@ -1195,7 +1259,12 @@ class OatmealApp {
     this.broadcastState();
 
     try {
-      const result = await this.notesGenerator.generate(record, settings);
+      if (!provider) {
+        throw new Error(
+          'No notes assistant is ready. Install and sign in to Codex or Claude Code, or copy the prompt into any AI chat.'
+        );
+      }
+      const result = await this.notesGenerator.generate(record, settings, provider);
       const latest = this.storage.findRecordingById(recordingId);
       if (result.title && latest && isGenericTitle(latest.title)) {
         this.storage.renameRecording(recordingId, result.title);
@@ -1235,6 +1304,64 @@ class OatmealApp {
     }
   }
 
+  // MARK: - Setup
+
+  private refreshNotesAgents(): Promise<void> {
+    this.agentRefresh ??= refreshNotesAgentAvailability()
+      .then(() => undefined)
+      .catch((err) => this.logDetector(`CLI check failed: ${String(err)}`))
+      .finally(() => {
+        this.agentRefresh = null;
+        this.lastAgentRefreshTs = Date.now();
+        this.broadcastState();
+      });
+    return this.agentRefresh;
+  }
+
+  private prepareTranscription(): Promise<void> {
+    this.preparePromise ??= this.installTranscription().finally(() => {
+      this.preparePromise = null;
+    });
+    return this.preparePromise;
+  }
+
+  private async installTranscription(): Promise<void> {
+    let lastSentTs = 0;
+    const update = (setup: TranscriptionSetup) => {
+      const stageChanged = setup.stage !== this.transcriptionSetup.stage;
+      this.transcriptionSetup = setup;
+      // Each broadcast re-reads the recordings folder, so limit download progress
+      if (!stageChanged && Date.now() - lastSentTs < 500) return;
+      lastSentTs = Date.now();
+      this.broadcastState();
+    };
+    try {
+      const engine = this.storage.getSettings().transcriptionProvider;
+      if (engine === 'sarvam') {
+        update({ stage: 'ready' });
+      } else if (engine === 'local-whisper') {
+        update({ stage: 'downloading-model' });
+        await this.transcriber.ensureLocalModel((progressPct, detail) =>
+          update({ stage: 'downloading-model', progressPct, detail })
+        );
+        update({ stage: 'ready' });
+      } else {
+        await this.transcriber.prepare(update);
+      }
+    } catch (err) {
+      // The UI reads the failure from the snapshot
+      if (this.transcriptionSetup.stage !== 'error') {
+        update({ stage: 'error', error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+  }
+
+  private getNotesPrompt(id: string): string | null {
+    const record = this.storage.findRecordingById(id);
+    if (!record?.transcript?.segments.length) return null;
+    return buildNotesPromptForCopy(record);
+  }
+
   // MARK: - Permissions
 
   private async refreshPermissions(): Promise<PermissionsState> {
@@ -1259,7 +1386,16 @@ class OatmealApp {
     return { ...this.permissions };
   }
 
-  private async requestPermission(
+  /** One macOS prompt at a time, even if several are requested together. */
+  private requestPermission(
+    kind: 'microphone' | 'systemAudio' | 'automation'
+  ): Promise<PermissionsState> {
+    const next = this.permissionQueue.then(() => this.askForPermission(kind));
+    this.permissionQueue = next.catch(() => undefined);
+    return next;
+  }
+
+  private async askForPermission(
     kind: 'microphone' | 'systemAudio' | 'automation'
   ): Promise<PermissionsState> {
     if (kind === 'microphone') {
@@ -1303,10 +1439,15 @@ class OatmealApp {
       }
     } else if (kind === 'automation') {
       resetBrowserDenials();
-      const res = await inspectBrowsersForMeet(
-        ['com.google.Chrome', 'com.brave.Browser', 'com.apple.Safari'],
-        true
-      );
+      const browsers = this.runningBrowsers.length
+        ? this.runningBrowsers
+        : ['com.google.Chrome', 'com.brave.Browser', 'com.apple.Safari'];
+      const res = { automationChecked: false, automationDenied: false };
+      for (const browser of browsers) {
+        const one = await inspectBrowsersForMeet([browser], true);
+        res.automationChecked ||= one.automationChecked;
+        res.automationDenied ||= one.automationDenied;
+      }
       if (res.automationChecked) {
         this.permissions.automation = 'authorized';
       } else if (res.automationDenied) {
@@ -1351,6 +1492,7 @@ class OatmealApp {
       notesAgents: getNotesAgentAvailability(),
       activeTranscriptions: Object.fromEntries(this.activeTranscriptions.entries()),
       activeNotesJobs: Object.fromEntries(this.activeNotesJobs.entries()),
+      transcriptionSetup: this.transcriptionSetup,
     };
   }
 
@@ -1417,8 +1559,8 @@ class OatmealApp {
         this.detector.reset();
         this.dismissAlertImmediate();
       }
-      if (typeof patch.openAtLogin === 'boolean') {
-        this.applyLoginItemSetting(patch.openAtLogin);
+      if (typeof patch.openAtLogin === 'boolean' || patch.setupCompleted) {
+        this.applyLoginItemSetting(updated.openAtLogin);
       }
       this.updateTrayMenu();
       this.broadcastState();
@@ -1441,6 +1583,12 @@ class OatmealApp {
     ipcMain.handle('oatmeal:generate-notes', (_e, id: string) => {
       return this.runNotesGeneration(id);
     });
+
+    ipcMain.handle('oatmeal:prepare-transcription', () => this.prepareTranscription());
+    ipcMain.handle('oatmeal:refresh-setup', async () => {
+      await Promise.all([this.refreshPermissions(), this.refreshNotesAgents()]);
+    });
+    ipcMain.handle('oatmeal:get-notes-prompt', (_e, id: string) => this.getNotesPrompt(id));
 
     // Alert window IPC
     ipcMain.handle('oatmeal:get-alert-state', () => this.countdownState);
@@ -1496,7 +1644,8 @@ if (!gotSingleInstanceLock) {
     });
   });
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
+    if (await offerMoveToApplications()) return;
     session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) =>
       callback(permission === 'clipboard-sanitized-write')
     );

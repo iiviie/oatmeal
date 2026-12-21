@@ -17,6 +17,8 @@ const h = vi.hoisted(() => ({
   watcher: null as null | { write: (line: string) => boolean },
   events: [] as unknown[],
   activeMeeting: null as unknown,
+  agent: null as null | 'codex' | 'claude',
+  generate: vi.fn(),
 }));
 
 vi.mock('electron', () => {
@@ -83,6 +85,31 @@ vi.mock('../electron/meetingDetector', () => ({
     isSuppressed = () => false;
     suppress = vi.fn();
     reset = vi.fn();
+  },
+}));
+vi.mock('../electron/transcriber', () => ({
+  TranscriberService: class {
+    getLocalModelStatus = () => ({});
+    prepare = async (onProgress: (s: unknown) => void) => {
+      onProgress({ stage: 'installing-runtime' });
+      throw new Error('No internet connection');
+    };
+    transcribeRecording = async () => ({
+      segments: [{ id: '1', speaker: 'you', startSec: 0, endSec: 1, text: 'Hello there' }],
+    });
+  },
+}));
+vi.mock('../electron/notesGenerator', () => ({
+  getNotesAgentAvailability: () => ({
+    codexAvailable: h.agent === 'codex',
+    claudeAvailable: h.agent === 'claude',
+  }),
+  refreshNotesAgentAvailability: async () => ({ codexAvailable: false, claudeAvailable: false }),
+  resolveNotesAgent: () => h.agent,
+  buildNotesPromptForCopy: () => 'PROMPT',
+  isGenericTitle: () => false,
+  NotesGeneratorService: class {
+    generate = h.generate;
   },
 }));
 vi.mock('../electron/trayIcon', () => ({ createTrayIcon: vi.fn() }));
@@ -195,6 +222,48 @@ describe('recording lifecycle', () => {
       h.activeMeeting = null;
     }
   );
+
+  it('leaves notes empty without an error when no assistant is installed', async () => {
+    type Snapshot = {
+      activeNotesJobs: Record<string, unknown>;
+      recordings: { id: string; notes?: { markdown: string } }[];
+    };
+    await call('update-settings', { autoGenerateNotes: true, notesAgentProvider: 'auto' });
+    const { id } = await call<{ id: string }>('start-manual', 'Notes');
+    await call('stop-recording');
+    expect(await call('get-notes-prompt', id)).toBeNull();
+
+    await call('transcribe-recording', id);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(h.generate).not.toHaveBeenCalled();
+    expect((await call<Snapshot>('get-state')).activeNotesJobs).toEqual({});
+    expect(await call('get-notes-prompt', id)).toBe('PROMPT');
+
+    h.agent = 'claude';
+    h.generate.mockResolvedValue({ markdown: 'Summary', generatedBy: 'Claude Code' });
+    await call('transcribe-recording', id);
+    await vi.waitFor(async () => {
+      const state = await call<Snapshot>('get-state');
+      expect(state.recordings.find((r) => r.id === id)?.notes?.markdown).toBe('Summary');
+    });
+    expect(h.generate.mock.calls[0][2]).toBe('claude');
+  });
+
+  it('reports a failed transcription install in the snapshot instead of rejecting', async () => {
+    await call('prepare-transcription');
+    await call('refresh-setup');
+    const state = await call<{ transcriptionSetup: unknown }>('get-state');
+    expect(state.transcriptionSetup).toEqual({ stage: 'error', error: 'No internet connection' });
+  });
+
+  it('spots a mounted DMG or translocated copy, but not an app on an external drive', async () => {
+    const { isTemporaryAppLocation } = await import('../electron/main');
+    const inApp = 'Oatmeal.app/Contents/MacOS/Oatmeal';
+    expect(isTemporaryAppLocation(`/Volumes/Oatmeal/${inApp}`, false)).toBe(true);
+    expect(isTemporaryAppLocation(`/private/var/x/AppTranslocation/y/d/${inApp}`, false)).toBe(true);
+    expect(isTemporaryAppLocation(`/Volumes/External/${inApp}`, true)).toBe(false);
+    expect(isTemporaryAppLocation(`/Applications/${inApp}`, false)).toBe(false);
+  });
 
   it('writes a hidden draft while recording and holds the quit until it is saved', async () => {
     const started = await call<{ id: string }>('start-manual', 'Quit test');

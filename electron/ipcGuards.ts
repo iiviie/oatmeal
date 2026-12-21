@@ -54,12 +54,13 @@ const BOOLEAN_KEYS = [
   'openAtLogin',
   'autoTranscribe',
   'autoGenerateNotes',
+  'setupCompleted',
 ] as const;
 const TEXT_KEYS = ['sarvamApiKey', 'notesModel', 'notesWebhookUrl'] as const;
-const CHOICES = {
+export const SETTING_CHOICES = {
   transcriptionProvider: ['local-rumble', 'local-whisper', 'sarvam'],
   transcriptionLanguage: ['hinglish', 'en', 'hi'],
-  notesAgentProvider: ['codex', 'claude', 'webhook', 'off'],
+  notesAgentProvider: ['auto', 'codex', 'claude', 'webhook', 'off'],
 } as const;
 
 /** Drops unknown keys and wrongly typed values so a bad patch cannot corrupt settings.json. */
@@ -69,7 +70,7 @@ export function sanitizeSettingsPatch(patch: unknown): Partial<AppSettings> {
   const out: Record<string, unknown> = {};
   for (const key of BOOLEAN_KEYS) if (typeof input[key] === 'boolean') out[key] = input[key];
   for (const key of TEXT_KEYS) if (typeof input[key] === 'string') out[key] = input[key];
-  for (const [key, allowed] of Object.entries(CHOICES)) {
+  for (const [key, allowed] of Object.entries(SETTING_CHOICES)) {
     if ((allowed as readonly unknown[]).includes(input[key])) out[key] = input[key];
   }
   const seconds = input.countdownSeconds;

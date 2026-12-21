@@ -79,6 +79,11 @@ export const Calendar: React.FC<CalendarProps> = ({
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      pick(cursor);
+      return;
+    }
     const column = (weekdayOf(cursor) - firstDay + 7) % 7;
     const target = {
       ArrowLeft: () => addDays(cursor, -1),

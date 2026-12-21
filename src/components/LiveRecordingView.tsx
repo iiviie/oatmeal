@@ -24,6 +24,7 @@ export const LiveRecordingView: React.FC<LiveRecordingViewProps> = ({
   const sysBarRef = useRef<HTMLDivElement | null>(null);
   const titleFocused = useRef(false);
   const titleDirty = useRef(false);
+  const titleEdited = useRef(false);
   const titleAtFocus = useRef(recording.title);
   const saveTitle = useRef<() => void>(() => {});
   const stopTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -125,7 +126,7 @@ export const LiveRecordingView: React.FC<LiveRecordingViewProps> = ({
       setTitleDraft(titleDraft.trim() || 'Untitled recording');
       saveTitle.current();
     } else {
-      setTitleDraft(titleDraft.trim() || recording.title);
+      setTitleDraft(recording.title);
     }
   };
 
@@ -164,9 +165,11 @@ export const LiveRecordingView: React.FC<LiveRecordingViewProps> = ({
             onFocus={() => {
               titleFocused.current = true;
               titleAtFocus.current = recording.title;
+              titleEdited.current = false;
             }}
             onChange={(e) => {
               titleDirty.current = true;
+              titleEdited.current = true;
               setTitleDraft(e.target.value);
             }}
             onBlur={commitTitle}
@@ -177,8 +180,10 @@ export const LiveRecordingView: React.FC<LiveRecordingViewProps> = ({
               } else if (e.key === 'Escape') {
                 titleDirty.current = false;
                 e.currentTarget.blur();
-                setTitleDraft(titleAtFocus.current);
-                if (titleAtFocus.current !== recording.title) onUpdateTitle(titleAtFocus.current);
+                if (titleEdited.current) {
+                  setTitleDraft(titleAtFocus.current);
+                  onUpdateTitle(titleAtFocus.current);
+                }
               }
             }}
           />

@@ -55,6 +55,7 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
   // Position and play state to restore once a newly selected file has loaded
   const resumeRef = useRef<{ sec: number; play: boolean } | null>(null);
   const sourceRef = useRef<{ id: string; url: string } | null>(null);
+  const tabbingRef = useRef(false);
   const handledSeekRef = useRef<number | null>(null);
 
   const [track, setTrack] = useState<AudioTrackMode>('all');
@@ -212,7 +213,11 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
 
   // Keyboard shortcuts (guarded against inputs!)
   useEffect(() => {
+    const onPointerDown = () => {
+      tabbingRef.current = false;
+    };
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Tab') tabbingRef.current = true;
       const active = document.activeElement;
       if (
         active &&
@@ -225,8 +230,14 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
       }
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
       if (active?.closest('[role="dialog"]')) return;
-      // Let Space press the control that has keyboard focus
-      if (e.code === 'Space' && active?.closest('button, a, [role="button"], [role="tab"]')) return;
+      // Let Space press a control reached with Tab; after a click it still means play/pause
+      if (
+        e.code === 'Space' &&
+        tabbingRef.current &&
+        active?.closest('button, a, [role="button"], [role="tab"]')
+      ) {
+        return;
+      }
 
       if (e.code === 'Space' || e.key.toLowerCase() === 'k') {
         if (e.repeat) return;
@@ -253,7 +264,11 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('pointerdown', onPointerDown, true);
+    };
   }, [togglePlay, skipBy, switchTrack, trackAvailability]);
 
   const computeRatioFromPointer = (clientX: number): number => {

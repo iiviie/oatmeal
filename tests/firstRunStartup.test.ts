@@ -202,10 +202,26 @@ describe('first open on a clean Mac', () => {
     expect(state.recordings).toEqual([]);
   });
 
+  it('keeps showing meetings recorded before Documents access was granted', async () => {
+    documentsDenied = true;
+    const { settings } = await openApp();
+    const folderPath = path.join(settings.recordingsDir, '2026-01-01_10-00-00_early_abcdef');
+    fs.mkdirSync(folderPath, { recursive: true });
+    fs.writeFileSync(path.join(folderPath, 'mic.wav'), Buffer.alloc(1000));
+    fs.writeFileSync(
+      path.join(folderPath, 'meta.json'),
+      JSON.stringify({ id: 'early', title: 'Early', startedAt: 1, durationSec: 1, files: {} })
+    );
+    documentsDenied = false;
+    expect((await openApp()).recordings.map((r) => r.id)).toContain('early');
+  });
+
   it('does not install Rumble for someone who chose Whisper', async () => {
     await openApp();
     await call('update-settings', { transcriptionProvider: 'local-whisper' });
+    h.requests.length = 0;
     await call('prepare-transcription');
+    expect(h.requests).toEqual([]);
     const { transcriptionSetup } = await call<AppStateSnapshot>('get-state');
     // whisper-cli is missing here, so setup must say so instead of reporting another engine
     expect(transcriptionSetup?.stage).toBe('error');
@@ -247,7 +263,6 @@ describe('first open on a clean Mac', () => {
 
     h.requests.length = 0;
     await call('transcribe-recording', 'first');
-    console.log('REQ', JSON.stringify(h.requests));
     const after = await call<AppStateSnapshot>('get-state');
     const job = after.activeTranscriptions.first;
     expect(job?.status).toBe('error');

@@ -3,7 +3,7 @@ import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDefaultSettings } from '../electron/storage';
-import { TranscriberService } from '../electron/transcriber';
+import { describeSetupError, TranscriberService } from '../electron/transcriber';
 import type { RecordingRecord, TranscriptionSetup } from '../shared/types';
 
 // Any download attempt fails the way an offline Mac does
@@ -169,3 +169,11 @@ describe.runIf(process.platform === 'darwin' && process.arch === 'arm64')(
     });
   }
 );
+
+it.each([
+  'Setup failed: invalid peer certificate: UnknownIssuer',
+  'Speech model download failed: SSL: CERTIFICATE_VERIFY_FAILED',
+  'unable to verify the first certificate',
+])('explains a hotel or office network that intercepts downloads: %s', (raw) => {
+  expect(describeSetupError(new Error(raw))).toMatch(/network|internet|wi-?fi/i);
+});

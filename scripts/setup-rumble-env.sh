@@ -62,7 +62,7 @@ if ! "$PY" -c "" >/dev/null 2>&1; then
   fi
 fi
 
-if ! "$UV_BIN" pip install --python "$PY" mlx-audio soundfile; then
+if ! "$UV_BIN" pip install --only-binary :all: --python "$PY" "mlx-audio>=0.6.10" soundfile; then
   echo "Error: package install failed. Check your connection and run this script again to resume." >&2
   exit 1
 fi

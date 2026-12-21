@@ -36,34 +36,61 @@ export function resamplePeaks(peaks: number[], targetCount: number): number[] {
   return out;
 }
 
-/** Who speaks when: one path per voice, so long meetings stay cheap to draw. */
+/** Who speaks most under each waveform bar, as runs of [speaker, first bar, bars]. */
+export function voiceRuns(
+  segments: TranscriptSegment[],
+  duration: number,
+  bars: number
+): Array<[string, number, number]> {
+  if (!(duration > 0) || bars < 1) return [];
+  const talk: Array<Map<string, number>> = Array.from({ length: bars }, () => new Map());
+  for (const { speaker, startSec, endSec } of segments) {
+    const from = Math.max(0, (startSec / duration) * bars);
+    const to = Math.min(bars, (endSec / duration) * bars);
+    for (let bar = Math.floor(from); bar < to; bar++) {
+      const share = Math.min(to, bar + 1) - Math.max(from, bar);
+      talk[bar].set(speaker, (talk[bar].get(speaker) ?? 0) + share);
+    }
+  }
+  const runs: Array<[string, number, number]> = [];
+  talk.forEach((shares, bar) => {
+    const [top, share] = [...shares].sort((a, b) => b[1] - a[1])[0] ?? ['', 0];
+    // A sliver of speech would otherwise paint over the pause around it
+    if (share < 0.25) return;
+    const last = runs[runs.length - 1];
+    if (last && last[0] === top && last[1] + last[2] === bar) last[2] += 1;
+    else runs.push([top, bar, 1]);
+  });
+  return runs;
+}
+
 const VoiceLane = memo(function VoiceLane({
   segments,
   track,
   duration,
+  bars,
 }: {
   segments?: TranscriptSegment[];
   track: AudioTrackMode;
   duration: number;
+  bars: number;
 }) {
-  if (!segments?.length || duration <= 0) return null;
-  const paths = new Map<string, string>();
-  for (const seg of segments) {
-    if ((track === 'mic' && seg.speaker !== 'you') || (track === 'system' && seg.speaker === 'you')) {
-      continue;
-    }
-    const from = Math.max(0, Math.min(1, seg.startSec / duration)) * 1000;
-    const to = Math.max(from + 1, Math.min(1, seg.endSec / duration) * 1000);
-    if (!Number.isFinite(from) || !Number.isFinite(to)) continue;
-    paths.set(
-      seg.speaker,
-      `${paths.get(seg.speaker) ?? ''}M${from.toFixed(1)} 0H${to.toFixed(1)}V1H${from.toFixed(1)}Z`
+  const runs = useMemo(() => {
+    const heard = (segments ?? []).filter(
+      (s) => track === 'all' || (s.speaker === 'you') === (track === 'mic')
     );
-  }
+    return voiceRuns(heard, duration, bars);
+  }, [segments, track, duration, bars]);
+  if (runs.length === 0) return null;
   return (
-    <svg className="voice-lane" viewBox="0 0 1000 1" preserveAspectRatio="none" aria-hidden="true">
-      {[...paths].map(([speaker, d]) => (
-        <path key={speaker} className={speaker} d={d} />
+    <svg
+      className="voice-lane"
+      viewBox={`0 0 ${bars} 1`}
+      preserveAspectRatio="none"
+      aria-hidden="true"
+    >
+      {runs.map(([speaker, bar, length]) => (
+        <rect key={bar} className={speaker} x={bar} y={0} width={length} height={1} />
       ))}
     </svg>
   );
@@ -461,7 +488,12 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
             })}
           </div>
 
-          <VoiceLane segments={recording.transcript?.segments} track={track} duration={duration} />
+          <VoiceLane
+            segments={recording.transcript?.segments}
+            track={track}
+            duration={duration}
+            bars={activePeaks.length}
+          />
           {progressRatio > 0 && (
             <span className="wave-playhead" style={{ left: `${progressRatio * 100}%` }} />
           )}

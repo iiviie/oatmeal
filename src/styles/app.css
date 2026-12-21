@@ -333,7 +333,7 @@
 
 .meeting-row-source {
   display: flex;
-  color: var(--ink-4);
+  color: #62626b;
 }
 
 .meeting-row.selected .meeting-row-sub,
@@ -376,6 +376,13 @@
 }
 
 /* ── Top row ─────────────────────────────────────────────────── */
+/* A hairline under the top row, covered by the content's own top edge until it scrolls */
+.detail-scroll {
+  background:
+    linear-gradient(var(--bg-canvas), var(--bg-canvas)) top / 200% 2px repeat-x local,
+    linear-gradient(var(--line), var(--line)) top / calc(100% - 40px) 1px no-repeat scroll;
+}
+
 .topbar .column {
   height: 100%;
   display: flex;
@@ -556,6 +563,7 @@
 }
 
 .empty-title {
+  margin-bottom: -8px;
   font-family: var(--font-display);
   font-size: 17px;
   font-weight: 600;
@@ -1086,7 +1094,7 @@
   background: var(--fill-weak);
 }
 
-.voice-lane path {
+.voice-lane rect {
   fill: var(--voice, var(--ink-3));
 }
 

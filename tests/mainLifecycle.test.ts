@@ -1,6 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { PassThrough } from 'stream';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
@@ -12,6 +13,10 @@ const h = vi.hoisted(() => ({
   starts: 0,
   stops: 0,
   outDir: '',
+  recorder: null as null | { emit: (name: string) => boolean },
+  watcher: null as null | { write: (line: string) => boolean },
+  events: [] as unknown[],
+  activeMeeting: null as unknown,
 }));
 
 vi.mock('electron', () => {
@@ -65,15 +70,30 @@ vi.mock('electron', () => {
 vi.mock('child_process', async (original) => ({
   ...(await original<typeof import('child_process')>()),
   spawn: () => {
-    throw new Error('no processes in tests');
+    const stdout = new PassThrough();
+    h.watcher = stdout;
+    return { stdout, on: vi.fn(), kill: vi.fn() };
   },
   execFile: (...args: unknown[]) => (args.at(-1) as (e: Error) => void)(new Error('blocked')),
+}));
+vi.mock('../electron/meetingDetector', () => ({
+  MeetingDetector: class {
+    evaluate = () => h.events.splice(0);
+    getActiveMeeting = () => h.activeMeeting;
+    isSuppressed = () => false;
+    suppress = vi.fn();
+    reset = vi.fn();
+  },
 }));
 vi.mock('../electron/trayIcon', () => ({ createTrayIcon: vi.fn() }));
 vi.mock('../electron/recorder', async () => {
   const { EventEmitter } = await import('events');
   return {
     NativeRecorder: class extends EventEmitter {
+      constructor() {
+        super();
+        h.recorder = this;
+      }
       isRunning = () => h.running;
       async start(outDir: string) {
         h.starts++;
@@ -106,16 +126,17 @@ describe('recording lifecycle', () => {
         recordingsDir: path.join(h.dir, 'recordings'),
         autoTranscribe: false,
         autoGenerateNotes: false,
-        watcherEnabled: false,
+        watcherEnabled: true,
         rumbleDefaultApplied: true,
       })
     );
     const exists = fs.existsSync;
     vi.spyOn(fs, 'existsSync').mockImplementation((p) =>
-      String(p).endsWith('oatmeal-helper') ? false : exists(p)
+      String(p).endsWith('oatmeal-helper') ? true : exists(p)
     );
     await import('../electron/main');
     await vi.waitFor(() => expect(h.handlers.has('oatmeal:stop-from-alert')).toBe(true));
+    await vi.waitFor(() => expect(h.watcher).toBeTruthy());
   });
   afterAll(() => {
     vi.restoreAllMocks();
@@ -136,6 +157,44 @@ describe('recording lifecycle', () => {
     expect(saved.files.mic).toBeTruthy();
     expect(fs.existsSync(path.join(h.outDir, 'meta.json'))).toBe(true);
   });
+
+  it('keeps the audio when the recorder dies, without racing a normal stop', async () => {
+    const stopsBefore = h.stops;
+    const started = await call<{ id: string }>('start-manual', 'Helper crash');
+    h.recorder!.emit('unexpected-exit');
+    h.recorder!.emit('unexpected-exit');
+    await call('stop-recording');
+    h.recorder!.emit('unexpected-exit');
+    expect(h.stops).toBe(stopsBefore + 1);
+    const state = await call<{ activeRecording: unknown; recordings: { id: string }[] }>(
+      'get-state'
+    );
+    expect(state.activeRecording).toBeNull();
+    expect(state.recordings.some((r) => r.id === started.id)).toBe(true);
+    expect(fs.existsSync(path.join(h.outDir, 'mic.wav'))).toBe(true);
+  });
+
+  it.each([true, false])(
+    'offers a meeting found while the last one is saving only if it is still on (%s)',
+    async (stillOn) => {
+      const meeting = { meetingKey: `next-${stillOn}`, source: 'google-meet', title: 'Next' };
+      await call('start-manual', 'First');
+      const stop = call('stop-recording');
+      h.activeMeeting = stillOn ? meeting : null;
+      h.events.push({ type: 'meeting-started', meeting });
+      h.watcher!.write(
+        '{"type":"snapshot","runningMeetingApps":[],"audioProcesses":[],"anyInputRunning":false}\n'
+      );
+      await vi.waitFor(() => expect(h.events).toHaveLength(0), { interval: 2 });
+      expect(await call('get-alert-state')).toBeNull();
+      await stop;
+      await new Promise((r) => setTimeout(r, 10));
+      const alert = await call<{ meetingKey: string } | null>('get-alert-state');
+      expect(alert?.meetingKey ?? null).toBe(stillOn ? meeting.meetingKey : null);
+      await call('cancel-countdown');
+      h.activeMeeting = null;
+    }
+  );
 
   it('writes a hidden draft while recording and holds the quit until it is saved', async () => {
     const started = await call<{ id: string }>('start-manual', 'Quit test');

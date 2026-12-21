@@ -100,6 +100,12 @@ function hasAudioData(filePath: string): boolean {
   }
 }
 
+function folderHasAudio(folderPath: string): boolean {
+  return ['mixed.wav', 'system.wav', 'mic.wav'].some((name) =>
+    hasAudioData(path.join(folderPath, name))
+  );
+}
+
 /** Estimates length from file size, since an interrupted WAV has no valid data length. */
 function estimateWavDuration(filePath: string): number {
   try {
@@ -185,6 +191,7 @@ class OatmealApp {
     this.applyLoginItemSetting(this.storage.getSettings().openAtLogin);
     this.recoverInterruptedRecordings();
 
+    this.recorder.on('unexpected-exit', () => this.handleRecorderExit());
     this.recorder.on('levels', (levels: AudioLevels) => {
       if (this.activeRecording) {
         this.activeRecording.elapsedSec = levels.elapsedSec;
@@ -649,6 +656,17 @@ class OatmealApp {
     const settings = this.storage.getSettings();
     if (!settings.watcherEnabled) return;
     if (this.detector.isSuppressed(meeting.meetingKey)) return;
+    if (this.stopPromise) {
+      // Back-to-back meetings: wait for the previous recording to finish saving
+      void this.stopPromise
+        .catch(() => null)
+        .then(() => {
+          if (this.detector.getActiveMeeting()?.meetingKey === meeting.meetingKey) {
+            this.onMeetingDetected(meeting);
+          }
+        });
+      return;
+    }
     if (this.activeRecording || this.startPromise) return; // already recording
 
     this.broadcastState();
@@ -821,6 +839,14 @@ class OatmealApp {
     }
   }
 
+  private handleRecorderExit(): void {
+    if (this.stopPromise || (!this.activeRecording && !this.startPromise)) return;
+    this.notifyUser('Recording stopped', 'The audio recorder quit unexpectedly.');
+    this.stopActiveRecording(false).catch((err) =>
+      this.logDetector(`Could not save after recorder exit: ${String(err)}`)
+    );
+  }
+
   private recoverInterruptedRecordings(): void {
     try {
       for (const rec of this.storage.listRecordings()) {
@@ -918,10 +944,7 @@ class OatmealApp {
       }
 
       this.recorderWatchdog = setInterval(() => {
-        if (this.activeRecording && !this.stopPromise && !this.recorder.isRunning()) {
-          this.notifyUser('Recording stopped', 'The audio recorder quit unexpectedly.');
-          void this.stopActiveRecording(false).catch(() => null);
-        }
+        if (this.activeRecording && !this.recorder.isRunning()) this.handleRecorderExit();
       }, 2000);
 
       // If System Audio capture succeeded, mark systemAudio permission authorized
@@ -939,7 +962,9 @@ class OatmealApp {
         err instanceof Error ? err.message : String(err)
       );
       try {
-        if (folderPath) fs.rmSync(folderPath, { recursive: true, force: true });
+        if (folderPath && !folderHasAudio(folderPath)) {
+          fs.rmSync(folderPath, { recursive: true, force: true });
+        }
       } catch {
         // ignore cleanup error
       }
@@ -1001,16 +1026,11 @@ class OatmealApp {
     this.activeFolderPath = null;
     this.activeRecordingRecord = null;
 
-    // Accidental-start safety: if stopped from alert undo OR auto-triggered recording < 3.5s, discard cleanly
-    const shouldDiscard =
-      (discardShort && durationSec < 6) ||
-      (current.autoTriggered && durationSec < 3.5 && !stopRes.hasMixed);
-    // Trust the disk over the recorder's report: a killed recorder reports no files
-    const hasAudio = ['mixed.wav', 'system.wav', 'mic.wav'].some((name) =>
-      hasAudioData(path.join(folderPath, name))
-    );
+    // Only an explicit undo or cancel of a just-started recording may delete audio
+    const shouldDiscard = discardShort && Math.max(durationSec, current.elapsedSec) < 6;
 
-    if (shouldDiscard || !hasAudio) {
+    // Trust the disk over the recorder's report: a killed recorder reports no files
+    if (shouldDiscard || !folderHasAudio(folderPath)) {
       try {
         fs.rmSync(folderPath, { recursive: true, force: true });
       } catch {

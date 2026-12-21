@@ -4,6 +4,7 @@ import {
   ipcMain,
   Menu,
   nativeTheme,
+  Notification,
   protocol,
   screen,
   shell,
@@ -84,6 +85,33 @@ function formatTimerShort(sec: number): string {
   return `${m}:${String(rem).padStart(2, '0')}`;
 }
 
+function hasAudioData(filePath: string): boolean {
+  try {
+    return fs.statSync(filePath).size > 44;
+  } catch {
+    return false;
+  }
+}
+
+/** Estimates length from file size, since an interrupted WAV has no valid data length. */
+function estimateWavDuration(filePath: string): number {
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const head = Buffer.alloc(8192);
+      const read = fs.readSync(fd, head, 0, head.length, 0);
+      const fmt = head.subarray(0, read).indexOf('fmt ');
+      if (fmt < 0 || fmt + 20 > read) return 0;
+      const byteRate = head.readUInt32LE(fmt + 16);
+      return byteRate > 0 ? Math.max(0, fs.fstatSync(fd).size - 44) / byteRate : 0;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return 0;
+  }
+}
+
 class OatmealApp {
   private mainWindow: BrowserWindow | null = null;
   private alertWindow: BrowserWindow | null = null;
@@ -101,6 +129,12 @@ class OatmealApp {
   private activeRecording: ActiveRecordingState | null = null;
   private activeFolderPath: string | null = null;
   private activeRecordingRecord: RecordingRecord | null = null;
+  private startPromise: Promise<ActiveRecordingState | null> | null = null;
+  private stopPromise: Promise<RecordingRecord | null> | null = null;
+  private recorderWatchdog: NodeJS.Timeout | null = null;
+  private transcriptionQueue: Promise<unknown> = Promise.resolve();
+  private transcribing = false;
+  private initialized = false;
 
   private permissions: PermissionsState = {
     microphone: 'notDetermined',
@@ -142,6 +176,7 @@ class OatmealApp {
     this.helperPath = resolveHelperBinary();
     this.recorder = new NativeRecorder(this.helperPath);
     this.applyLoginItemSetting(this.storage.getSettings().openAtLogin);
+    this.recoverInterruptedRecordings();
 
     this.recorder.on('levels', (levels: AudioLevels) => {
       if (this.activeRecording) {
@@ -159,6 +194,7 @@ class OatmealApp {
     this.createTray();
     this.createMainWindow();
     this.createAlertWindow();
+    this.initialized = true;
 
     await this.refreshPermissions();
     this.startNativeWatcher();
@@ -338,7 +374,13 @@ class OatmealApp {
       // Keep running quietly as a background menu bar daemon unless user explicitly quits
       if (!this.isQuitting && process.platform === 'darwin') {
         e.preventDefault();
-        win.hide();
+        if (win.isFullScreen()) {
+          // Hiding a fullscreen window leaves an empty black Space behind
+          win.once('leave-full-screen', () => win.hide());
+          win.setFullScreen(false);
+        } else {
+          win.hide();
+        }
       }
     });
 
@@ -396,7 +438,7 @@ class OatmealApp {
   }
 
   private positionAlertTopRight(): void {
-    if (!this.alertWindow) return;
+    if (!this.alertWindow || this.alertWindow.isDestroyed()) return;
     const cursorDisplay = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
     const workArea = (cursorDisplay || screen.getPrimaryDisplay()).workArea;
     const frameW = 368;
@@ -474,6 +516,7 @@ class OatmealApp {
   }
 
   public showMainWindow(): void {
+    if (!this.initialized) return;
     if (!this.mainWindow || this.mainWindow.isDestroyed()) {
       this.createMainWindow();
     }
@@ -501,11 +544,17 @@ class OatmealApp {
       try {
         const msg = JSON.parse(trimmed);
         if (msg.type === 'snapshot') {
-          void this.handleNativeSnapshot(msg as NativeSnapshot);
+          this.handleNativeSnapshot(msg as NativeSnapshot).catch((e) =>
+            this.logDetector(`Snapshot error: ${String(e)}`)
+          );
         }
       } catch {
         // ignore malformed line
       }
+    });
+
+    child.on('error', (err) => {
+      this.logDetector(`Watcher error: ${err.message}`);
     });
 
     child.on('close', () => {
@@ -574,6 +623,9 @@ class OatmealApp {
       }
     }
 
+    // Detection may have been paused while the browsers were being inspected
+    if (!this.storage.getSettings().watcherEnabled) return;
+
     const events = this.detector.evaluate(snapshot, this.cachedBrowserTabs);
     for (const ev of events) {
       this.logDetector(
@@ -600,7 +652,7 @@ class OatmealApp {
     const settings = this.storage.getSettings();
     if (!settings.watcherEnabled) return;
     if (this.detector.isSuppressed(meeting.meetingKey)) return;
-    if (this.activeRecording) return; // already recording
+    if (this.activeRecording || this.startPromise) return; // already recording
 
     this.broadcastState();
 
@@ -685,7 +737,16 @@ class OatmealApp {
     );
 
     if (!started) {
-      this.dismissAlertImmediate();
+      if (this.countdownMeeting === meeting) this.dismissAlertImmediate();
+      return;
+    }
+    if (started.meetingKey !== meeting.meetingKey) {
+      if (this.countdownMeeting === meeting) this.dismissAlertImmediate();
+      return;
+    }
+    // Cancelled, or the meeting ended, while the recorder was still starting
+    if (this.countdownMeeting !== meeting) {
+      await this.stopActiveRecording(false, true);
       return;
     }
 
@@ -738,7 +799,7 @@ class OatmealApp {
   }
 
   private triggerSimulatedMeeting(source: 'google-meet' | 'slack-huddle'): void {
-    if (this.activeRecording) return;
+    if (this.activeRecording || this.startPromise) return;
     const code = source === 'google-meet' ? 'abc-defg-hij' : undefined;
     const simulated: DetectedMeeting = {
       meetingKey: `sim:${source}:${Date.now()}`,
@@ -754,7 +815,51 @@ class OatmealApp {
 
   // MARK: - Recording Lifecycle
 
+  private notifyUser(title: string, body: string): void {
+    this.logDetector(`${title}: ${body}`);
+    try {
+      if (Notification.isSupported()) new Notification({ title, body }).show();
+    } catch {
+      // notifications are best effort
+    }
+  }
+
+  private recoverInterruptedRecordings(): void {
+    try {
+      for (const rec of this.storage.listRecordings()) {
+        if (rec.durationSec > 0) continue;
+        const audio = rec.files.mixed || rec.files.system || rec.files.mic;
+        const durationSec = audio ? estimateWavDuration(audio) : 0;
+        if (durationSec <= 0) continue;
+        this.storage.saveRecording({
+          ...rec,
+          durationSec,
+          endedAt: rec.startedAt + Math.round(durationSec * 1000),
+        });
+        this.logDetector(`Recovered interrupted recording ${rec.id}`);
+      }
+    } catch (err) {
+      this.logDetector(`Recording recovery failed: ${String(err)}`);
+    }
+  }
+
   private async startRecording(
+    ...args: Parameters<OatmealApp['launchRecording']>
+  ): Promise<ActiveRecordingState | null> {
+    if (this.startPromise) return this.startPromise;
+    if (this.stopPromise) await this.stopPromise.catch(() => null);
+    if (this.startPromise) return this.startPromise;
+    if (this.isQuitting) return null;
+
+    this.startPromise = this.launchRecording(...args);
+    try {
+      return await this.startPromise;
+    } finally {
+      this.startPromise = null;
+    }
+  }
+
+  private async launchRecording(
     source: MeetingSource,
     title: string,
     meetingKey?: string,
@@ -769,9 +874,11 @@ class OatmealApp {
     const id = crypto.randomUUID();
     const startedAt = Date.now();
     const cleanTitle = title.trim() || 'Untitled recording';
-    const folderPath = this.storage.createRecordingFolder(id, cleanTitle, startedAt);
+    let folderPath = '';
+    if (!autoTriggered && this.countdownState) this.dismissAlertImmediate();
 
     try {
+      folderPath = this.storage.createRecordingFolder(id, cleanTitle, startedAt);
       const startInfo = await this.recorder.start(folderPath);
       this.activeFolderPath = folderPath;
       this.activeRecording = {
@@ -802,6 +909,20 @@ class OatmealApp {
         micDevice: startInfo.micDevice,
       };
 
+      // Saved up front so a crash mid-meeting still leaves a findable recording
+      try {
+        this.storage.saveRecording(this.activeRecordingRecord);
+      } catch (err) {
+        this.logDetector(`Could not save recording draft: ${String(err)}`);
+      }
+
+      this.recorderWatchdog = setInterval(() => {
+        if (this.activeRecording && !this.stopPromise && !this.recorder.isRunning()) {
+          this.notifyUser('Recording stopped', 'The audio recorder quit unexpectedly.');
+          void this.stopActiveRecording(false).catch(() => null);
+        }
+      }, 2000);
+
       // If System Audio capture succeeded, mark systemAudio permission authorized
       if (startInfo.systemActive) {
         this.permissions.systemAudio = 'authorized';
@@ -812,8 +933,12 @@ class OatmealApp {
       return this.activeRecording;
     } catch (err) {
       console.error('Failed to start recording:', err);
+      this.notifyUser(
+        'Recording could not start',
+        err instanceof Error ? err.message : String(err)
+      );
       try {
-        fs.rmSync(folderPath, { recursive: true, force: true });
+        if (folderPath) fs.rmSync(folderPath, { recursive: true, force: true });
       } catch {
         // ignore cleanup error
       }
@@ -821,7 +946,34 @@ class OatmealApp {
     }
   }
 
-  private async stopActiveRecording(fromAlertUndo: boolean): Promise<RecordingRecord | null> {
+  private async stopActiveRecording(
+    fromAlertUndo: boolean,
+    discardShort = fromAlertUndo
+  ): Promise<RecordingRecord | null> {
+    if (this.stopPromise) return this.stopPromise;
+    if (this.startPromise) await this.startPromise.catch(() => null);
+    if (this.stopPromise) return this.stopPromise;
+
+    this.stopPromise = this.finishRecording(fromAlertUndo, discardShort);
+    try {
+      return await this.stopPromise;
+    } catch (err) {
+      this.notifyUser(
+        'Recording could not be saved',
+        err instanceof Error ? err.message : String(err)
+      );
+      return null;
+    } finally {
+      this.stopPromise = null;
+      this.updateTrayMenu();
+      this.broadcastState();
+    }
+  }
+
+  private async finishRecording(
+    fromAlertUndo: boolean,
+    discardShort: boolean
+  ): Promise<RecordingRecord | null> {
     if (!this.activeRecording || !this.activeFolderPath || !this.activeRecordingRecord) {
       return null;
     }
@@ -837,17 +989,27 @@ class OatmealApp {
 
     const stopRes = await this.recorder.stop();
     const endedAt = Date.now();
+    // The recorder reports 0 when it has already exited
+    const durationSec = stopRes.durationSec || current.elapsedSec;
 
+    if (this.recorderWatchdog) {
+      clearInterval(this.recorderWatchdog);
+      this.recorderWatchdog = null;
+    }
     this.activeRecording = null;
     this.activeFolderPath = null;
     this.activeRecordingRecord = null;
 
     // Accidental-start safety: if stopped from alert undo OR auto-triggered recording < 3.5s, discard cleanly
     const shouldDiscard =
-      (fromAlertUndo && stopRes.durationSec < 6) ||
-      (current.autoTriggered && stopRes.durationSec < 3.5 && !stopRes.hasMixed);
+      (discardShort && durationSec < 6) ||
+      (current.autoTriggered && durationSec < 3.5 && !stopRes.hasMixed);
+    // Trust the disk over the recorder's report: a killed recorder reports no files
+    const hasAudio = ['mixed.wav', 'system.wav', 'mic.wav'].some((name) =>
+      hasAudioData(path.join(folderPath, name))
+    );
 
-    if (shouldDiscard || (!stopRes.hasMixed && !stopRes.hasMic && !stopRes.hasSystem)) {
+    if (shouldDiscard || !hasAudio) {
       try {
         fs.rmSync(folderPath, { recursive: true, force: true });
       } catch {
@@ -867,11 +1029,11 @@ class OatmealApp {
       ...draftRecord,
       title: current.title,
       endedAt,
-      durationSec: Math.max(0.5, stopRes.durationSec),
+      durationSec: Math.max(0.5, durationSec),
       files: {
-        mixed: stopRes.hasMixed && fs.existsSync(mixedPath) ? mixedPath : undefined,
-        system: stopRes.hasSystem && fs.existsSync(systemPath) ? systemPath : undefined,
-        mic: stopRes.hasMic && fs.existsSync(micPath) ? micPath : undefined,
+        mixed: hasAudioData(mixedPath) ? mixedPath : undefined,
+        system: hasAudioData(systemPath) ? systemPath : undefined,
+        mic: hasAudioData(micPath) ? micPath : undefined,
         peaks: fs.existsSync(peaksPath) ? peaksPath : undefined,
       },
       peaks: this.storage.loadPeaks(folderPath),
@@ -882,7 +1044,7 @@ class OatmealApp {
     this.broadcastState();
 
     // Auto-transcribe in the background when enabled
-    if (this.storage.getSettings().autoTranscribe) {
+    if (!this.isQuitting && this.storage.getSettings().autoTranscribe) {
       void this.runTranscription(finalRecord.id);
     }
 
@@ -890,13 +1052,13 @@ class OatmealApp {
   }
 
   private async runTranscription(recordingId: string): Promise<TranscriptData | null> {
-    if (this.activeTranscriptions.has(recordingId)) {
+    const running = this.activeTranscriptions.get(recordingId);
+    if (running && running.status !== 'error') {
       return null;
     }
     const record = this.storage.findRecordingById(recordingId);
     if (!record) return null;
 
-    const settings = this.storage.getSettings();
     const emit = (progress: TranscriptionProgress) => {
       if (progress.status === 'done') {
         this.activeTranscriptions.delete(recordingId);
@@ -912,11 +1074,24 @@ class OatmealApp {
     emit({
       recordingId,
       status: 'preparing',
-      detail: 'Preparing audio stems…',
+      detail: this.transcribing ? 'Waiting for another transcription…' : 'Preparing audio stems…',
     });
 
+    // One at a time: parallel local models exhaust memory
+    const previous = this.transcriptionQueue;
+    let release: () => void = () => undefined;
+    this.transcriptionQueue = new Promise<void>((resolve) => (release = resolve));
+    await previous;
+    this.transcribing = true;
+
     try {
-      const transcript = await this.transcriber.transcribeRecording(record, settings, emit);
+      const latest = this.storage.findRecordingById(recordingId);
+      if (!latest) throw new Error('Recording no longer exists');
+      const transcript = await this.transcriber.transcribeRecording(
+        latest,
+        this.storage.getSettings(),
+        emit
+      );
       this.storage.saveTranscript(recordingId, transcript);
       emit({
         recordingId,
@@ -962,11 +1137,15 @@ class OatmealApp {
       });
       // Keep error visible briefly, clear from map on next manual retry
       return null;
+    } finally {
+      this.transcribing = false;
+      release();
     }
   }
 
   private async runNotesGeneration(recordingId: string): Promise<RecordingRecord | null> {
-    if (this.activeNotesJobs.has(recordingId)) {
+    const running = this.activeNotesJobs.get(recordingId);
+    if (running && running.status !== 'error') {
       return null;
     }
     const record = this.storage.findRecordingById(recordingId);
@@ -991,10 +1170,17 @@ class OatmealApp {
 
     try {
       const result = await this.notesGenerator.generate(record, settings);
-      if (result.title && isGenericTitle(record.title)) {
+      const latest = this.storage.findRecordingById(recordingId);
+      if (result.title && latest && isGenericTitle(latest.title)) {
         this.storage.renameRecording(recordingId, result.title);
       }
-      const saved = this.storage.saveNotes(recordingId, result.markdown, result.generatedBy);
+      // Keep anything the user typed while the agent was running
+      const typed =
+        latest?.notes && latest.notes.updatedAt !== record.notes?.updatedAt
+          ? latest.notes.markdown.trim()
+          : '';
+      const markdown = typed ? `${typed}\n\n---\n\n${result.markdown}` : result.markdown;
+      const saved = this.storage.saveNotes(recordingId, markdown, result.generatedBy);
       this.activeNotesJobs.delete(recordingId);
       this.broadcastState();
 
@@ -1122,7 +1308,9 @@ class OatmealApp {
     else if (needsPerm) watcherState = 'needs-permission';
 
     return {
-      recordings: this.storage.listRecordings(),
+      recordings: this.storage
+        .listRecordings()
+        .filter((r) => r.id !== this.activeRecordingRecord?.id),
       activeRecording: this.activeRecording ? { ...this.activeRecording } : null,
       watcher: {
         enabled: settings.watcherEnabled,
@@ -1157,7 +1345,7 @@ class OatmealApp {
 
     ipcMain.handle('oatmeal:update-active-title', (_e, title: string) => {
       if (this.activeRecording) {
-        this.activeRecording.title = title;
+        this.activeRecording.title = title.trim() || 'Untitled recording';
         this.updateTrayMenu();
         this.broadcastState();
       }
@@ -1211,7 +1399,6 @@ class OatmealApp {
       this.triggerSimulatedMeeting(source);
     });
     ipcMain.handle('oatmeal:transcribe-recording', (_e, id: string) => {
-      this.activeTranscriptions.delete(id);
       return this.runTranscription(id);
     });
     ipcMain.handle('oatmeal:save-notes', (_e, id: string, markdown: string) => {
@@ -1220,7 +1407,6 @@ class OatmealApp {
       return updated;
     });
     ipcMain.handle('oatmeal:generate-notes', (_e, id: string) => {
-      this.activeNotesJobs.delete(id);
       return this.runNotesGeneration(id);
     });
 
@@ -1241,8 +1427,11 @@ class OatmealApp {
   public async shutdown(): Promise<void> {
     this.isQuitting = true;
     this.clearAlertTimers();
-    if (this.activeRecording) {
-      await this.stopActiveRecording(false);
+    if (this.activeRecording || this.startPromise || this.stopPromise) {
+      await Promise.race([
+        this.stopActiveRecording(false),
+        new Promise((resolve) => setTimeout(resolve, 15_000)),
+      ]);
     }
     if (this.watcherProc) {
       this.watcherProc.kill('SIGTERM');
@@ -1267,7 +1456,19 @@ if (!gotSingleInstanceLock) {
     oatmealApp.showMainWindow();
   });
 
-  app.on('before-quit', () => {
-    void oatmealApp.shutdown();
+  // Hold the quit until the recording is finalized and saved
+  let shutdownState: 'idle' | 'running' | 'done' = 'idle';
+  app.on('before-quit', (e) => {
+    if (shutdownState === 'done') return;
+    e.preventDefault();
+    if (shutdownState === 'running') return;
+    shutdownState = 'running';
+    void oatmealApp
+      .shutdown()
+      .catch((err) => console.error('Shutdown failed:', err))
+      .finally(() => {
+        shutdownState = 'done';
+        app.quit();
+      });
   });
 }

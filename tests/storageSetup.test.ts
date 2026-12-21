@@ -2,7 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { sanitizeSettingsPatch } from '../electron/ipcGuards';
+import { isInsideAnyDir, resolveMediaFile, sanitizeSettingsPatch } from '../electron/ipcGuards';
 import { getDefaultSettings, LocalStorage } from '../electron/storage';
 
 let root: string;
@@ -53,6 +53,56 @@ describe('first-run settings', () => {
       notesAgentProvider: 'auto',
       setupCompleted: true,
     });
+  });
+});
+
+describe('recordings made while the chosen folder was unavailable', () => {
+  it('stay listed, playable and editable in place once the folder works again', () => {
+    // A file where the folder should be makes it unusable, like a denied Documents
+    const chosen = path.join(root, 'chosen');
+    const home = process.env.HOME;
+    process.env.HOME = path.join(root, 'blocked-home');
+    fs.writeFileSync(process.env.HOME, '');
+    fs.writeFileSync(chosen, '');
+    saveSettings({ recordingsDir: chosen });
+    let folder: string;
+    try {
+      const denied = new LocalStorage(userData);
+      expect(denied.getUnavailableDir()).toBe(chosen);
+      folder = denied.createRecordingFolder('fallback1', 'Sync', 1000);
+      expect(folder.startsWith(path.join(userData, 'Recordings'))).toBe(true);
+      fs.writeFileSync(path.join(folder, 'mic.wav'), Buffer.alloc(100));
+      denied.saveRecording({
+        id: 'fallback1',
+        title: 'Sync',
+        source: 'manual',
+        startedAt: 1000,
+        endedAt: 2000,
+        durationSec: 1,
+        folderPath: folder,
+        files: {},
+        peaks: { all: [], system: [], mic: [] },
+      });
+    } finally {
+      process.env.HOME = home;
+    }
+
+    fs.rmSync(chosen);
+    const storage = new LocalStorage(userData);
+    expect(storage.getSettings().recordingsDir).toBe(chosen);
+    expect(storage.getUnavailableDir()).toBeNull();
+    storage.renameRecording('fallback1', 'Renamed');
+    storage.saveNotes('fallback1', 'My notes');
+    const [rec, ...rest] = storage.listRecordings();
+    expect(rest).toEqual([]);
+    expect(rec).toMatchObject({ title: 'Renamed', folderPath: folder });
+    expect(rec.notes?.markdown).toBe('My notes');
+
+    const dirs = storage.getRecordingDirs();
+    const url = `oatmeal-media://audio?path=${encodeURIComponent(rec.files.mic!)}`;
+    expect(resolveMediaFile(url, dirs)?.size).toBe(100);
+    expect(isInsideAnyDir(dirs, folder)).toBe(true);
+    expect(isInsideAnyDir(dirs, path.join(userData, 'settings.json'))).toBe(false);
   });
 });
 

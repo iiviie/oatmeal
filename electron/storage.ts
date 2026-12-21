@@ -174,6 +174,7 @@ export function formatFolderTimestamp(ts: number): string {
 
 export class LocalStorage {
   private readonly settingsPath: string;
+  private readonly fallbackDir: string;
   private settings: AppSettings;
   // Set when the chosen folder (e.g. an unplugged drive) can't be used this session.
   private unavailableDir: string | null = null;
@@ -182,10 +183,11 @@ export class LocalStorage {
   constructor(userDataDir: string) {
     fs.mkdirSync(userDataDir, { recursive: true });
     this.settingsPath = path.join(userDataDir, 'settings.json');
+    this.fallbackDir = path.join(userDataDir, 'Recordings');
     this.settings = this.loadSettings();
     const chosen = this.settings.recordingsDir;
     // The last one always works, even when macOS denies access to Documents
-    const candidates = [chosen, getDefaultRecordingsDir(), path.join(userDataDir, 'Recordings')];
+    const candidates = [chosen, getDefaultRecordingsDir(), this.fallbackDir];
     for (const dir of candidates) {
       try {
         fs.mkdirSync(dir, { recursive: true });
@@ -204,14 +206,25 @@ export class LocalStorage {
   }
 
   private hasRecordings(): boolean {
-    try {
-      const base = this.settings.recordingsDir;
-      return fs
-        .readdirSync(base, { withFileTypes: true })
-        .some((e) => e.isDirectory() && fs.existsSync(path.join(base, e.name, 'meta.json')));
-    } catch {
-      return false;
-    }
+    return this.listRecordingFolders().some((dir) => fs.existsSync(path.join(dir, 'meta.json')));
+  }
+
+  /** Where recordings can be: the current folder, plus the one used while it was unavailable. */
+  public getRecordingDirs(): string[] {
+    return [...new Set([this.settings.recordingsDir, this.fallbackDir])];
+  }
+
+  private listRecordingFolders(): string[] {
+    return this.getRecordingDirs().flatMap((base) => {
+      try {
+        return fs
+          .readdirSync(base, { withFileTypes: true })
+          .filter((e) => e.isDirectory())
+          .map((e) => path.join(base, e.name));
+      } catch {
+        return [];
+      }
+    });
   }
 
   private loadSettings(): AppSettings {
@@ -493,18 +506,9 @@ export class LocalStorage {
   }
 
   public listRecordings(): RecordingRecord[] {
-    const base = this.settings.recordingsDir;
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(base, { withFileTypes: true });
-    } catch {
-      return [];
-    }
     const records: RecordingRecord[] = [];
 
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      const folderPath = path.join(base, entry.name);
+    for (const folderPath of this.listRecordingFolders()) {
       try {
         const parsed = this.readMeta(folderPath) ?? this.recoverRecording(folderPath);
         if (!parsed) continue;

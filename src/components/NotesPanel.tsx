@@ -54,6 +54,10 @@ function writeDraft(id: string, draft: NotesDraft | null) {
   }
 }
 
+export function clearNotesDraft(id: string) {
+  writeDraft(id, null);
+}
+
 export function toggleCheckboxLine(markdown: string, lineIndex: number): string | null {
   const lines = markdown.split('\n');
   const match = lines[lineIndex]?.match(/^(\s*[-*+]\s+)\[([ xX])\]/);

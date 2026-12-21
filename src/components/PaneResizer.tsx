@@ -10,7 +10,8 @@ interface PaneResizerProps {
   label: string;
   size: number;
   min: number;
-  max: number;
+  /** Read when used, because the room left depends on the window. */
+  max: () => number;
   hidden: boolean;
   onResize: (size: number) => void;
   /** Pulled shut. The size it had before the drag is what it should come back at. */
@@ -29,7 +30,8 @@ export const PaneResizer: React.FC<PaneResizerProps> = ({
   onHide,
   onReset,
 }) => {
-  const drag = useRef<{ from: number; size: number } | null>(null);
+  const drag = useRef<{ from: number; size: number; stored: number } | null>(null);
+  const shown = () => Math.min(size, max());
   const pointer = (e: React.PointerEvent) => (axis === 'x' ? e.clientX : -e.clientY);
 
   const setDragging = (on: boolean) => {
@@ -44,20 +46,20 @@ export const PaneResizer: React.FC<PaneResizerProps> = ({
       aria-label={label}
       aria-orientation={axis === 'x' ? 'vertical' : 'horizontal'}
       aria-valuemin={min}
-      aria-valuemax={max}
-      aria-valuenow={hidden ? 0 : size}
+      aria-valuemax={max()}
+      aria-valuenow={hidden ? 0 : shown()}
       tabIndex={hidden ? -1 : 0}
       onPointerDown={(e) => {
         if (e.button !== 0) return;
         e.preventDefault();
         e.currentTarget.setPointerCapture(e.pointerId);
-        drag.current = { from: pointer(e), size };
+        drag.current = { from: pointer(e), size: shown(), stored: size };
         setDragging(true);
       }}
       onPointerMove={(e) => {
         if (!drag.current) return;
-        const next = dragSize(drag.current.size + pointer(e) - drag.current.from, min, max);
-        if (next === null) onHide(drag.current.size);
+        const next = dragSize(drag.current.size + pointer(e) - drag.current.from, min, max());
+        if (next === null) onHide(drag.current.stored);
         else onResize(next);
       }}
       onLostPointerCapture={() => {
@@ -68,7 +70,7 @@ export const PaneResizer: React.FC<PaneResizerProps> = ({
       onKeyDown={(e) => {
         const [less, more] = axis === 'x' ? ['ArrowLeft', 'ArrowRight'] : ['ArrowDown', 'ArrowUp'];
         if (e.key === less || e.key === more) {
-          onResize(Math.min(max, Math.max(min, size + (e.key === more ? STEP : -STEP))));
+          onResize(Math.min(max(), Math.max(min, shown() + (e.key === more ? STEP : -STEP))));
         } else if (e.key === 'Enter') {
           onReset();
         } else {

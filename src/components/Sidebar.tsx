@@ -25,12 +25,15 @@ interface RecordingRowProps {
   onStartRename?: (id: string) => void;
   /** Null when the title should stay as it was. */
   onEndRename: (id: string, title: string | null) => void;
+  /** What has been typed so far; a row that moves to another group is built again. */
+  draft: React.MutableRefObject<string | null>;
 }
 
 const RowTitleInput: React.FC<{
   title: string;
+  draft: React.MutableRefObject<string | null>;
   onDone: (title: string | null, byKey: boolean) => void;
-}> = ({ title, onDone }) => {
+}> = ({ title, draft, onDone }) => {
   const done = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
   useLayoutEffect(() => {
@@ -40,6 +43,7 @@ const RowTitleInput: React.FC<{
   const finish = (value: string | null, byKey: boolean) => {
     if (done.current) return;
     done.current = true;
+    draft.current = null;
     onDone(value, byKey);
   };
   return (
@@ -47,7 +51,10 @@ const RowTitleInput: React.FC<{
       ref={inputRef}
       className="meeting-row-input"
       aria-label="Meeting title"
-      defaultValue={title}
+      defaultValue={draft.current ?? title}
+      onChange={(e) => {
+        draft.current = e.target.value;
+      }}
       placeholder="Untitled meeting"
       spellCheck={false}
       onBlur={(e) => finish(e.currentTarget.value, false)}
@@ -64,7 +71,7 @@ const RowTitleInput: React.FC<{
 };
 
 const RecordingRow = React.memo<RecordingRowProps>(
-  ({ rec, selected, timeOnly, menuOpen, renaming, onSelect, onMenu, onStartRename, onEndRename }) => {
+  ({ rec, selected, timeOnly, menuOpen, renaming, onSelect, onMenu, onStartRename, onEndRename, draft }) => {
     const buttonRef = useRef<HTMLButtonElement>(null);
     const refocus = useRef(false);
     useEffect(() => {
@@ -78,6 +85,7 @@ const RecordingRow = React.memo<RecordingRowProps>(
         <div className={`meeting-row renaming ${selected ? 'selected' : ''}`}>
           <RowTitleInput
             title={rec.title}
+            draft={draft}
             onDone={(title, byKey) => {
               refocus.current = byKey;
               onEndRename(rec.id, title);
@@ -175,6 +183,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const [rowMenu, setRowMenu] = useState<{ id: string; at: { x: number; y: number } } | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
+  const renameDraft = useRef<string | null>(null);
   const closeRowMenu = useCallback(() => setRowMenu(null), []);
   const openRowMenu = useCallback(
     (id: string, at: { x: number; y: number }) => setRowMenu({ id, at }),
@@ -326,6 +335,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     onMenu={onRename && onReveal && onDelete && openRowMenu}
                     onStartRename={onRename && setRenamingId}
                     onEndRename={endRename}
+                    draft={renameDraft}
                   />
                 ))}
               </React.Fragment>

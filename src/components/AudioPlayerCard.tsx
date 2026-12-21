@@ -400,7 +400,12 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
 
   return (
     <>
-    {collapsed && (isPlaying || currentTime > 0) && (
+    {collapsed && seekCommand && (loadFailed || !mediaUrl) && (
+      <div className="mini-player message" role="status">
+        {mediaUrl ? 'Audio file is missing or can’t be played' : 'No audio file'}
+      </div>
+    )}
+    {collapsed && !loadFailed && (isPlaying || currentTime > 0) && (
       <div className="mini-player">
         <button type="button" className="icon-btn" onClick={togglePlay} title={isPlaying ? 'Pause (Space)' : 'Play (Space)'} aria-label={isPlaying ? 'Pause' : 'Play'}>
           {isPlaying ? (

@@ -80,8 +80,8 @@ export const App: React.FC = () => {
   const [errorText, setErrorText] = useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [setupHidden, setSetupHidden] = useState(false);
-  const queryRef = useRef('');
-  queryRef.current = query;
+  // What the sidebar lists, for choosing a neighbour once a meeting is gone.
+  const listedRef = useRef<RecordingRecord[]>([]);
   const latestStateRef = useRef<AppStateSnapshot | null>(null);
   const selectedIdRef = useRef<string | null>(null);
   const editingNotesRef = useRef(false);
@@ -117,7 +117,8 @@ export const App: React.FC = () => {
       // Switching away would throw away an unsaved title or notes draft.
       const isEditing =
         editingNotesRef.current ||
-        (titleInputRef.current !== null && document.activeElement === titleInputRef.current);
+        (titleInputRef.current !== null && document.activeElement === titleInputRef.current) ||
+        Boolean(document.activeElement?.matches('.meeting-row-input'));
 
       if (!prev) {
         select(next.activeRecording?.id ?? nextIds[0] ?? null);
@@ -129,8 +130,8 @@ export const App: React.FC = () => {
         select(next.activeRecording.id);
       } else {
         const allIds = next.activeRecording ? [...nextIds, next.activeRecording.id] : nextIds;
-        // After a delete during a search, stay within the rows the sidebar shows.
-        const shownIds = filterRecordings(next.recordings, queryRef.current).map((r) => r.id);
+        // After a delete during a search or on one day, stay within the rows the sidebar shows.
+        const shownIds = listedRef.current.map((r) => r.id).filter((id) => nextIds.includes(id));
         const gone = current !== null && !allIds.includes(current);
         select(
           reconcileSelection(
@@ -259,15 +260,17 @@ export const App: React.FC = () => {
   );
 
   const shownId = isViewingLive ? activeRecording!.id : selectedRecording?.id ?? null;
+  // Something modal is on top, so keys and menu commands must not reach the page.
+  const covered = settingsOpen || confirmDeleteOpen || paletteOpen;
   const days = useDayFilter({
     recordings: visibleRecordings,
-    selectedId: shownId,
-    activeRecording,
+    current: isViewingLive ? activeRecording : selectedRecording,
     searching: query.trim() !== '',
-    settingsOpen,
+    covered,
     onSelect: selectRecording,
   });
   const { shown: listedRecordings, setOpen: setCalendarOpen } = days;
+  listedRef.current = listedRecordings;
 
   const handleToggleRecord = useCallback(async (inPerson = false) => {
     if (recordBusyRef.current) return;
@@ -366,7 +369,13 @@ export const App: React.FC = () => {
     },
     [updateLayout, setCalendarOpen, layout.sidebarHidden]
   );
-  useEffect(() => window.oatmeal.onCommand?.(runCommand), [runCommand]);
+  useEffect(
+    () =>
+      window.oatmeal.onCommand?.((id) => {
+        if (!covered || id.startsWith('text-')) runCommand(id);
+      }),
+    [runCommand, covered]
+  );
 
   // Global dashboard shortcuts
   useEffect(() => {
@@ -381,7 +390,8 @@ export const App: React.FC = () => {
           (active as HTMLElement).isContentEditable);
 
       if (e.key === 'Escape') {
-        if (confirmDeleteOpen) setConfirmDeleteOpen(false);
+        if (paletteOpen) setPaletteOpen(false);
+        else if (confirmDeleteOpen) setConfirmDeleteOpen(false);
         else if (settingsOpen) setSettingsOpen(false);
         return;
       }
@@ -389,11 +399,12 @@ export const App: React.FC = () => {
       if (e.metaKey && e.key === ',') {
         e.preventDefault();
         setConfirmDeleteOpen(false);
+        setPaletteOpen(false);
         setSettingsOpen((v) => !v);
         return;
       }
 
-      if (settingsOpen || confirmDeleteOpen) return;
+      if (covered) return;
 
       const viewCommand = e.metaKey && !e.ctrlKey && !e.altKey ? VIEW_KEYS[e.key.toLowerCase()] : undefined;
       if (viewCommand) {
@@ -442,6 +453,8 @@ export const App: React.FC = () => {
   }, [
     confirmDeleteOpen,
     settingsOpen,
+    paletteOpen,
+    covered,
     selectedRecording,
     listedRecordings,
     activeRecording,
@@ -694,7 +707,7 @@ export const App: React.FC = () => {
             label="Sidebar width"
             size={layout.sidebarWidth}
             min={SIDEBAR.min}
-            max={Math.max(SIDEBAR.min, Math.min(SIDEBAR.max, window.innerWidth - 480))}
+            max={() => Math.max(SIDEBAR.min, Math.min(SIDEBAR.max, window.innerWidth - 480))}
             hidden={layout.sidebarHidden}
             onResize={(w) => updateLayout({ sidebarHidden: false, sidebarWidth: w })}
             onHide={(w) => updateLayout({ sidebarHidden: true, sidebarWidth: w })}
@@ -1019,7 +1032,7 @@ export const App: React.FC = () => {
                     label="Player height"
                     size={layout.playerHeight}
                     min={PLAYER.min}
-                    max={PLAYER.max}
+                    max={() => PLAYER.max}
                     hidden={layout.playerHidden}
                     onResize={(h) =>
                       updateLayout({ playerHidden: false, playerHeight: snapPlayerHeight(h) })
@@ -1082,9 +1095,13 @@ export const App: React.FC = () => {
         onClose={() => setPaletteOpen(false)}
         recordings={recordings}
         commands={paletteCommands}
-        onOpenRecording={(id, atSec) =>
-          openRecording(id, () => {
-            if (atSec === undefined) return;
+        onOpenRecording={({ recording, atSec, snippet }) =>
+          openRecording(recording.id, () => {
+            if (atSec === undefined) {
+              // Found in the notes, so show them.
+              if (snippet) setDetailTab('notes');
+              return;
+            }
             setEditingNotes(false);
             setDetailTab('transcript');
             setSeekCommand({ sec: atSec, nonce: Date.now() });

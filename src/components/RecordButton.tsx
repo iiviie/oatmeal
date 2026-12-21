@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Headphones, Square, Users } from 'lucide-react';
 import { ActionMenu } from './ActionMenu';
 
@@ -18,6 +18,10 @@ export const RecordButton: React.FC<RecordButtonProps> = ({
   onToggleRecord,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
+  // Otherwise the menu would come back by itself when the recording ends.
+  useEffect(() => {
+    if (recording) setMenuOpen(false);
+  }, [recording]);
   const hasMenu = !recording && canRecordRoom;
 
   return (

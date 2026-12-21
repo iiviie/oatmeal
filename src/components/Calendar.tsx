@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { CalendarDays, ChevronLeft, ChevronRight, X } from 'lucide-react';
-import { ActiveRecordingState, RecordingRecord } from '@shared/types';
+import { RecordingRecord } from '@shared/types';
 import {
   addDays,
   addMonths,
@@ -79,7 +79,8 @@ export const Calendar: React.FC<CalendarProps> = ({
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.key === 'Enter') {
+    // Space too: elsewhere on the page it plays the recording.
+    if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
       pick(cursor);
       return;
@@ -180,17 +181,17 @@ export type DayFilter = ReturnType<typeof useDayFilter>;
 /** Calendar state for a list of meetings: whether it is open, and the day the list is narrowed to. */
 export function useDayFilter({
   recordings,
-  selectedId,
-  activeRecording,
+  current,
   searching,
-  settingsOpen,
+  covered,
   onSelect,
 }: {
   recordings: RecordingRecord[];
-  selectedId: string | null;
-  activeRecording: ActiveRecordingState | null;
+  /** The meeting on screen, listed or not. */
+  current: { id: string; startedAt: number } | null;
   searching: boolean;
-  settingsOpen: boolean;
+  /** Something modal is on top and owns Escape. */
+  covered: boolean;
   onSelect: (id: string) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -202,10 +203,6 @@ export function useDayFilter({
     [recordings, day]
   );
 
-  const current =
-    activeRecording?.id === selectedId
-      ? activeRecording
-      : recordings.find((r) => r.id === selectedId);
   const currentDay = current ? toDayKey(current.startedAt) : null;
 
   const pick = (next: string | null) => {
@@ -219,14 +216,14 @@ export function useDayFilter({
   // Never leave the open meeting, or the last one, hidden behind the filter.
   useEffect(() => {
     if (day && currentDay && currentDay !== day) setDay(null);
-  }, [selectedId]);
+  }, [current?.id]);
   const emptied = day !== null && !searching && shown.length === 0;
   useEffect(() => {
     if (emptied) setDay(null);
   }, [emptied]);
 
   useEffect(() => {
-    if ((!day && !open) || settingsOpen) return;
+    if ((!day && !open) || covered) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return;
       const target = e.target as HTMLElement;
@@ -241,7 +238,7 @@ export function useDayFilter({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [day, open, settingsOpen]);
+  }, [day, open, covered]);
 
   return {
     day,

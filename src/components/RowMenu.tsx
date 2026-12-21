@@ -49,7 +49,8 @@ export const RowMenu: React.FC<RowMenuProps> = ({ label, at, items, onClose }) =
 
   useLayoutEffect(
     () => () => {
-      if (previous?.isConnected) previous.focus({ preventScroll: true });
+      const taken = document.activeElement && document.activeElement !== document.body;
+      if (!taken && previous?.isConnected) previous.focus({ preventScroll: true });
     },
     [previous]
   );

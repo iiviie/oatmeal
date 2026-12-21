@@ -47,7 +47,16 @@ export const ActionMenu: React.FC<ActionMenuProps> = ({
         }}
       />
       <div className={anchorClassName}>
-        <div className="popover" role="menu" aria-label={label} onKeyDown={onKeyDown}>
+        <div
+          className="popover"
+          role="menu"
+          aria-label={label}
+          onKeyDown={onKeyDown}
+          onBlur={(e) => {
+            // Something else took over, such as the quick switcher.
+            if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) onClose();
+          }}
+        >
           {items.map((item, i) => (
             <button
               key={item.label}

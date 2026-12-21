@@ -33,7 +33,7 @@ export interface CommandPaletteProps {
   onClose: () => void;
   recordings: RecordingRecord[];
   commands: PaletteCommand[];
-  onOpenRecording: (id: string, atSec?: number) => void;
+  onOpenRecording: (hit: MeetingHit) => void;
 }
 
 type Item = { key: string } & (
@@ -142,7 +142,7 @@ const Palette: React.FC<Omit<CommandPaletteProps, 'open'>> = ({
       // Going back into a text field would leave the arrow keys stuck there.
       if (returnFocusRef.current?.matches('input, textarea')) returnFocusRef.current = null;
       onClose();
-      onOpenRecording(item.hit.recording.id, item.hit.atSec);
+      onOpenRecording(item.hit);
     } else {
       onClose();
       item.command.run();
@@ -189,6 +189,10 @@ const Palette: React.FC<Omit<CommandPaletteProps, 'open'>> = ({
         aria-modal="true"
         aria-label="Quick switcher"
         onKeyDown={onKeyDown}
+        // Keeps the caret in the field, which is where every key is handled.
+        onMouseDown={(e) => {
+          if (e.target !== inputRef.current) e.preventDefault();
+        }}
       >
         <input
           ref={inputRef}
@@ -215,8 +219,6 @@ const Palette: React.FC<Omit<CommandPaletteProps, 'open'>> = ({
           className="palette-list"
           role="listbox"
           aria-label="Results"
-          // Keeps the caret in the field.
-          onMouseDown={(e) => e.preventDefault()}
         >
           {groups.map((group) => (
             <div key={group.label} className="palette-group" role="group" aria-label={group.label}>

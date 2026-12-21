@@ -45,6 +45,7 @@ describe('remembered window', () => {
     expect(fitBounds({ ...b, x: 2000 }, screens)).toBeNull();
     expect(fitBounds({ ...b, y: 890 }, screens)).toBeNull();
     expect(fitBounds({ ...b, width: 3000 }, screens)?.width).toBe(1440);
+    expect(fitBounds({ ...b, x: 1000, width: 1400 }, screens)?.x).toBe(40);
     expect(fitBounds({ x: 'a' }, screens)).toBeNull();
   });
 });

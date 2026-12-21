@@ -348,3 +348,8 @@
   height: 24px;
   color: var(--ink-3);
 }
+
+.mini-player.message {
+  padding: 0 14px;
+  color: var(--ink-2);
+}

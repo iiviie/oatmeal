@@ -19,11 +19,15 @@ export function fitBounds(saved: unknown, workAreas: Bounds[]): Bounds | null {
       b.y < a.y + a.height - 60
   );
   if (!area) return null;
+  const width = Math.min(b.width, area.width);
+  const height = Math.min(b.height, area.height);
+  const inside = (start: number, length: number, from: number, room: number) =>
+    Math.round(Math.max(from, Math.min(start, from + room - length)));
   return {
-    x: Math.round(b.x),
-    y: Math.round(b.y),
-    width: Math.round(Math.min(b.width, area.width)),
-    height: Math.round(Math.min(b.height, area.height)),
+    x: inside(b.x, width, area.x, area.width),
+    y: inside(b.y, height, area.y, area.height),
+    width: Math.round(width),
+    height: Math.round(height),
   };
 }
 

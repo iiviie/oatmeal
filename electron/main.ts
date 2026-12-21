@@ -37,7 +37,7 @@ import {
 } from '../shared/types';
 import { inspectBrowsersForMeet, resetBrowserDenials } from './browserInspector';
 import {
-  isInsideDir,
+  isInsideAnyDir,
   parseByteRange,
   resolveMediaFile,
   sanitizeSettingsPatch,
@@ -179,6 +179,7 @@ class OatmealApp {
   private transcribing = false;
   private transcriptionSetup: TranscriptionSetup = { stage: 'idle' };
   private preparePromise: Promise<void> | null = null;
+  private setupRun = 0;
   private agentRefresh: Promise<void> | null = null;
   private lastAgentRefreshTs = 0;
   private permissionQueue: Promise<unknown> = Promise.resolve();
@@ -261,7 +262,7 @@ class OatmealApp {
   private registerMediaProtocol(): void {
     protocol.handle('oatmeal-media', async (request) => {
       try {
-        const media = resolveMediaFile(request.url, this.storage.getSettings().recordingsDir);
+        const media = resolveMediaFile(request.url, this.storage.getRecordingDirs());
         if (!media) return new Response('Not found', { status: 404 });
         const { filePath: resolved, contentType, size: fileSize } = media;
 
@@ -1320,15 +1321,25 @@ class OatmealApp {
   }
 
   private prepareTranscription(): Promise<void> {
-    this.preparePromise ??= this.installTranscription().finally(() => {
-      this.preparePromise = null;
+    if (this.preparePromise) return this.preparePromise;
+    const run = this.setupRun;
+    this.preparePromise = this.installTranscription(run).finally(() => {
+      if (run === this.setupRun) this.preparePromise = null;
     });
     return this.preparePromise;
   }
 
-  private async installTranscription(): Promise<void> {
+  /** After an engine change, the old engine's install may finish but no longer reports here. */
+  private resetTranscriptionSetup(): void {
+    this.setupRun++;
+    this.preparePromise = null;
+    this.transcriptionSetup = { stage: 'idle' };
+  }
+
+  private async installTranscription(run: number): Promise<void> {
     let lastSentTs = 0;
     const update = (setup: TranscriptionSetup) => {
+      if (run !== this.setupRun) return;
       const stageChanged = setup.stage !== this.transcriptionSetup.stage;
       this.transcriptionSetup = setup;
       // Each broadcast re-reads the recordings folder, so limit download progress
@@ -1341,6 +1352,11 @@ class OatmealApp {
       if (engine === 'sarvam') {
         update({ stage: 'ready' });
       } else if (engine === 'local-whisper') {
+        if (!this.transcriber.getLocalModelStatus().whisperCliAvailable) {
+          throw new Error(
+            'Whisper needs the whisper-cli tool, which is not on this Mac. Choose Rumble or Sarvam in Settings instead.'
+          );
+        }
         update({ stage: 'downloading-model' });
         await this.transcriber.ensureLocalModel((progressPct, detail) =>
           update({ stage: 'downloading-model', progressPct, detail })
@@ -1542,7 +1558,7 @@ class OatmealApp {
     });
 
     ipcMain.handle('oatmeal:reveal-in-finder', (_e, targetPath: string) => {
-      if (isInsideDir(this.storage.getSettings().recordingsDir, targetPath)) {
+      if (isInsideAnyDir(this.storage.getRecordingDirs(), targetPath)) {
         shell.showItemInFolder(targetPath);
       }
     });
@@ -1555,7 +1571,9 @@ class OatmealApp {
 
     ipcMain.handle('oatmeal:update-settings', (_e, rawPatch: Partial<AppSettings>) => {
       const patch = sanitizeSettingsPatch(rawPatch);
+      const previousEngine = this.storage.getSettings().transcriptionProvider;
       const updated = this.storage.updateSettings(patch);
+      if (updated.transcriptionProvider !== previousEngine) this.resetTranscriptionSetup();
       if (patch.watcherEnabled === false) {
         this.detector.reset();
         this.dismissAlertImmediate();

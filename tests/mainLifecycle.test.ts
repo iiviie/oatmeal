@@ -19,6 +19,8 @@ const h = vi.hoisted(() => ({
   activeMeeting: null as unknown,
   agent: null as null | 'codex' | 'claude',
   generate: vi.fn(),
+  ensureLocalModel: vi.fn(),
+  prepare: null as null | ((onProgress: (s: unknown) => void) => Promise<void>),
 }));
 
 vi.mock('electron', () => {
@@ -90,7 +92,9 @@ vi.mock('../electron/meetingDetector', () => ({
 vi.mock('../electron/transcriber', () => ({
   TranscriberService: class {
     getLocalModelStatus = () => ({});
+    ensureLocalModel = h.ensureLocalModel;
     prepare = async (onProgress: (s: unknown) => void) => {
+      if (h.prepare) return h.prepare(onProgress);
       onProgress({ stage: 'installing-runtime' });
       throw new Error('No internet connection');
     };
@@ -254,6 +258,40 @@ describe('recording lifecycle', () => {
     await call('refresh-setup');
     const state = await call<{ transcriptionSetup: unknown }>('get-state');
     expect(state.transcriptionSetup).toEqual({ stage: 'error', error: 'No internet connection' });
+  });
+
+  it('forgets an install when the engine changes, and checks for whisper-cli first', async () => {
+    const setup = async () =>
+      (await call<{ transcriptionSetup: { stage: string; error?: string } }>('get-state'))
+        .transcriptionSetup;
+    let report: (s: unknown) => void = () => undefined;
+    let finish: () => void = () => undefined;
+    h.prepare = (onProgress) => {
+      report = onProgress;
+      onProgress({ stage: 'downloading-model', progressPct: 10 });
+      return new Promise((resolve) => (finish = resolve));
+    };
+    const oldInstall = call('prepare-transcription');
+    expect((await setup()).stage).toBe('downloading-model');
+
+    await call('update-settings', { transcriptionProvider: 'local-whisper' });
+    expect(await setup()).toEqual({ stage: 'idle' });
+    report({ stage: 'ready' });
+    expect(await setup()).toEqual({ stage: 'idle' });
+
+    await call('prepare-transcription');
+    expect(h.ensureLocalModel).not.toHaveBeenCalled();
+    expect(await setup()).toMatchObject({
+      stage: 'error',
+      error: expect.stringMatching(/whisper-cli.*Rumble or Sarvam/),
+    });
+    finish();
+    await oldInstall;
+    expect((await setup()).stage).toBe('error');
+
+    await call('update-settings', { transcriptionProvider: 'local-rumble' });
+    expect(await setup()).toEqual({ stage: 'idle' });
+    h.prepare = null;
   });
 
   it('spots a mounted DMG or translocated copy, but not an app on an external drive', async () => {

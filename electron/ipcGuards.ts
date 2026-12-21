@@ -10,19 +10,24 @@ export function isInsideDir(dir: string, target: unknown): target is string {
 
 const MEDIA_TYPES: Record<string, string> = { '.wav': 'audio/wav', '.m4a': 'audio/mp4' };
 
-/** Resolves an oatmeal-media:// request to a real audio file inside recordingsDir, or null. */
+export function isInsideAnyDir(dirs: string[], target: unknown): target is string {
+  return dirs.some((dir) => isInsideDir(dir, target));
+}
+
+/** Resolves an oatmeal-media:// request to a real audio file inside a recordings folder, or null. */
 export function resolveMediaFile(
   requestUrl: string,
-  recordingsDir: string
+  recordingsDirs: string | string[]
 ): { filePath: string; contentType: string; size: number } | null {
   try {
     // searchParams already percent-decodes; decoding twice breaks paths containing "%"
     const requested = new URL(requestUrl).searchParams.get('path');
-    if (!isInsideDir(recordingsDir, requested)) return null;
+    const dir = [recordingsDirs].flat().find((d) => isInsideDir(d, requested));
+    if (!requested || !dir) return null;
     const contentType = MEDIA_TYPES[path.extname(requested).toLowerCase()];
     if (!contentType) return null;
     const real = fs.realpathSync(requested);
-    if (!isInsideDir(fs.realpathSync(recordingsDir), real)) return null;
+    if (!isInsideDir(fs.realpathSync(dir), real)) return null;
     const stat = fs.statSync(real);
     return stat.isFile() ? { filePath: real, contentType, size: stat.size } : null;
   } catch {

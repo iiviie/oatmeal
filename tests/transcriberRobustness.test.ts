@@ -7,6 +7,7 @@ import {
   hasAudibleEnergy,
   mergeDualStemTranscripts,
   postToSarvam,
+  splitAtPauses,
   TranscriberService,
 } from '../electron/transcriber';
 import type { AppSettings, RecordingRecord, SpeakerRole } from '../shared/types';
@@ -110,4 +111,16 @@ describe('Sarvam requests', () => {
     await expect(postToSarvam(new FormData(), 'k', 1)).rejects.toThrow(/API key/);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+});
+
+it('splits a chunk at pauses, and keeps it whole when the timed words do not match', () => {
+  const timing = { words: ['hello', 'team', 'bye'], start_time_seconds: [0, 0.5, 9], end_time_seconds: [0.4, 1, 9.5] };
+  expect(splitAtPauses('Hello team, bye', timing, 25)).toEqual([
+    { startSec: 0, endSec: 1, text: 'hello team' },
+    { startSec: 9, endSec: 9.5, text: 'bye' },
+  ]);
+  expect(splitAtPauses('something else', timing, 25)).toEqual([
+    { startSec: 0, endSec: 9.5, text: 'something else' },
+  ]);
+  expect(splitAtPauses('hi', null, 25)).toEqual([{ startSec: 0, endSec: 25, text: 'hi' }]);
 });

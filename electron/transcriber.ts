@@ -276,8 +276,11 @@ async function runTool(
   args: string[],
   timeoutMs: number
 ): Promise<void> {
+  const run = execFileAsync(bin, args, { timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024 });
+  const killChild = () => run.child.kill('SIGKILL');
+  process.once('exit', killChild);
   try {
-    await execFileAsync(bin, args, { timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024 });
+    await run;
   } catch (err) {
     const e = err as Error & { killed?: boolean; stderr?: string; code?: string | number };
     if (e.killed && e.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
@@ -285,6 +288,8 @@ async function runTool(
     }
     const detail = (e.stderr || '').trim().slice(-260) || e.message.slice(0, 260);
     throw new Error(`${label} failed: ${detail}`);
+  } finally {
+    process.removeListener('exit', killChild);
   }
 }
 
@@ -378,6 +383,49 @@ export async function postToSarvam(
     if (attempt >= maxAttempts) throw new Error(failure);
     await new Promise((r) => setTimeout(r, retryDelayMs * 2 ** (attempt - 1)));
   }
+}
+
+/**
+ * Splits a chunk where the speaker paused, so the other side's replies land between turns.
+ * Falls back to one turn when the timed words do not add up to the transcript.
+ */
+export function splitAtPauses(
+  text: string,
+  timestamps:
+    | { words?: string[]; start_time_seconds?: number[]; end_time_seconds?: number[] }
+    | null
+    | undefined,
+  chunkSec: number,
+  pauseSec = 1.2
+): { startSec: number; endSec: number; text: string }[] {
+  const words = timestamps?.words || [];
+  const starts = timestamps?.start_time_seconds || [];
+  const ends = timestamps?.end_time_seconds || [];
+  const whole = {
+    startSec: starts[0] ?? 0,
+    endSec: ends[ends.length - 1] ?? chunkSec,
+    text,
+  };
+  if (
+    words.length < 2 ||
+    starts.length !== words.length ||
+    ends.length !== words.length ||
+    normalizeText(words.join(' ')) !== normalizeText(text)
+  ) {
+    return [whole];
+  }
+
+  const turns: { startSec: number; endSec: number; text: string }[] = [];
+  words.forEach((word, i) => {
+    const prev = turns[turns.length - 1];
+    if (prev && starts[i] - prev.endSec <= pauseSec) {
+      prev.text = `${prev.text} ${word}`;
+      prev.endSec = ends[i];
+    } else {
+      turns.push({ startSec: starts[i], endSec: ends[i], text: word });
+    }
+  });
+  return turns;
 }
 
 function resolveRumbleScriptPath(): string {
@@ -613,6 +661,9 @@ export class TranscriberService {
     }
 
     const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oatmeal-stt-'));
+    const removeWorkDir = () => fs.rmSync(workDir, { recursive: true, force: true });
+    // Quitting mid-run must not leave copies of the meeting audio in the temp folder
+    process.once('exit', removeWorkDir);
 
     try {
       const hasMic = Boolean(recording.files.mic && hasAudibleEnergy(recording.files.mic));
@@ -670,7 +721,8 @@ export class TranscriberService {
         emitProgress
       );
     } finally {
-      fs.rmSync(workDir, { recursive: true, force: true });
+      process.removeListener('exit', removeWorkDir);
+      removeWorkDir();
     }
   }
 
@@ -988,7 +1040,14 @@ export class TranscriberService {
         path.join(workDir, 'mic_chunks'),
         'you',
         settings.sarvamApiKey.trim(),
-        settings.transcriptionLanguage
+        settings.transcriptionLanguage,
+        (progressPct) =>
+          emitProgress({
+            recordingId: recording.id,
+            status: 'transcribing-mic',
+            progressPct,
+            detail: 'Transcribing your voice via Sarvam Hinglish…',
+          })
       );
     }
 
@@ -1004,7 +1063,14 @@ export class TranscriberService {
         path.join(workDir, 'sys_chunks'),
         'them',
         settings.sarvamApiKey.trim(),
-        settings.transcriptionLanguage
+        settings.transcriptionLanguage,
+        (progressPct) =>
+          emitProgress({
+            recordingId: recording.id,
+            status: 'transcribing-system',
+            progressPct,
+            detail: 'Transcribing meeting audio via Sarvam Hinglish…',
+          })
       );
     }
 
@@ -1030,7 +1096,8 @@ export class TranscriberService {
     chunkDir: string,
     speaker: SpeakerRole,
     apiKey: string,
-    language: TranscriptionLanguage
+    language: TranscriptionLanguage,
+    onProgress: (pct: number) => void
   ): Promise<TranscriptSegment[]> {
     fs.mkdirSync(chunkDir, { recursive: true });
     const chunkSec = 25;
@@ -1072,6 +1139,7 @@ export class TranscriberService {
     const langCode = language === 'en' ? 'en-IN' : language === 'hi' ? 'hi-IN' : 'unknown';
 
     for (let i = 0; i < files.length; i++) {
+      onProgress(Math.round((i / files.length) * 100));
       const chunkPath = path.join(chunkDir, files[i]);
       if (!hasAudibleEnergy(chunkPath)) continue;
 
@@ -1096,19 +1164,15 @@ export class TranscriberService {
       const text = cleanTranscriptText(data.transcript || '');
       if (!text) continue;
 
-      const starts = data.timestamps?.start_time_seconds;
-      const ends = data.timestamps?.end_time_seconds;
-      const segStart = starts && starts.length > 0 ? offsetSec + starts[0] : offsetSec;
-      const segEnd =
-        ends && ends.length > 0 ? offsetSec + ends[ends.length - 1] : offsetSec + chunkSec;
-
-      segments.push({
-        id: crypto.randomUUID(),
-        speaker,
-        startSec: segStart,
-        endSec: Math.max(segStart + 0.3, segEnd),
-        text,
-      });
+      for (const turn of splitAtPauses(text, data.timestamps, chunkSec)) {
+        segments.push({
+          id: crypto.randomUUID(),
+          speaker,
+          startSec: offsetSec + turn.startSec,
+          endSec: offsetSec + Math.max(turn.startSec + 0.3, turn.endSec),
+          text: turn.text,
+        });
+      }
     }
 
     return segments;

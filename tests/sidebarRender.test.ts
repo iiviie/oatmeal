@@ -8,6 +8,15 @@ const render = (recordings: RecordingRecord[], extra = {}) =>
   renderToStaticMarkup(
     createElement(Sidebar, {
       recordings,
+      days: {
+        day: null,
+        shown: recordings,
+        heading: null,
+        clear: () => undefined,
+        setOpen: () => undefined,
+        toggle: createElement('span'),
+        calendar: false,
+      },
       activeRecording: null,
       selectedId: 'a',
       onSelect: () => undefined,

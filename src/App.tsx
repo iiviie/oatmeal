@@ -16,6 +16,7 @@ import { speakerLabel } from '@shared/speakers';
 import { ActionMenu, type ActionMenuItem } from './components/ActionMenu';
 import { AudioPlayerCard } from './components/AudioPlayerCard';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { useDayFilter } from './components/Calendar';
 import { LiveRecordingView } from './components/LiveRecordingView';
 import { clearNotesDraft, describeMissingAgent, NotesPanel } from './components/NotesPanel';
 import { SettingsPopover } from './components/SettingsPopover';
@@ -37,6 +38,7 @@ import { PLAYER, SIDEBAR, stepTextSize, useLayout } from './utils/layout';
 const VIEW_KEYS: Record<string, ViewCommand> = {
   '\\': 'toggle-sidebar',
   j: 'toggle-player',
+  d: 'calendar',
   '=': 'text-bigger',
   '+': 'text-bigger',
   '-': 'text-smaller',
@@ -220,6 +222,17 @@ export const App: React.FC = () => {
     [recordings, query]
   );
 
+  const shownId = isViewingLive ? activeRecording!.id : selectedRecording?.id ?? null;
+  const days = useDayFilter({
+    recordings: visibleRecordings,
+    selectedId: shownId,
+    activeRecording,
+    searching: query.trim() !== '',
+    settingsOpen,
+    onSelect: selectRecording,
+  });
+  const { shown: listedRecordings, setOpen: setCalendarOpen } = days;
+
   const handleToggleRecord = useCallback(async (inPerson = false) => {
     if (recordBusyRef.current) return;
     recordBusyRef.current = true;
@@ -294,6 +307,12 @@ export const App: React.FC = () => {
           return updateLayout((l) => ({ textSize: stepTextSize(l.textSize, -1) }));
         case 'text-reset':
           return updateLayout((l) => ({ textSize: stepTextSize(l.textSize, 0) }));
+        case 'calendar':
+          if (layout.sidebarHidden) {
+            updateLayout({ sidebarHidden: false });
+            setCalendarOpen(true);
+          } else setCalendarOpen((v) => !v);
+          return;
         case 'search':
           updateLayout({ sidebarHidden: false });
           // The field cannot take focus until the sidebar is back
@@ -306,7 +325,7 @@ export const App: React.FC = () => {
           );
       }
     },
-    [updateLayout]
+    [updateLayout, setCalendarOpen, layout.sidebarHidden]
   );
   useEffect(() => window.oatmeal.onCommand?.(runCommand), [runCommand]);
 
@@ -367,13 +386,11 @@ export const App: React.FC = () => {
 
       if (!isEditing && !e.metaKey && !e.ctrlKey && !e.altKey) {
         if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-          const ids = visibleRecordings.map((r) => r.id);
+          const ids = listedRecordings.map((r) => r.id);
           if (activeRecording) ids.unshift(activeRecording.id);
           if (ids.length === 0) return;
           e.preventDefault();
-          const curIdx = ids.indexOf(
-            isViewingLive ? activeRecording!.id : selectedRecording?.id ?? ''
-          );
+          const curIdx = ids.indexOf(shownId ?? '');
           const nextIdx =
             e.key === 'ArrowDown' ? Math.min(ids.length - 1, curIdx + 1) : Math.max(0, curIdx - 1);
           selectRecording(ids[nextIdx]);
@@ -387,9 +404,9 @@ export const App: React.FC = () => {
     confirmDeleteOpen,
     settingsOpen,
     selectedRecording,
-    visibleRecordings,
+    listedRecordings,
     activeRecording,
-    isViewingLive,
+    shownId,
     attempt,
     selectRecording,
     runCommand,
@@ -559,11 +576,12 @@ export const App: React.FC = () => {
           />
         }
         recordings={visibleRecordings}
+        days={days}
         query={query}
         onQueryChange={setQuery}
         showSearch={recordings.length > 0}
         activeRecording={activeRecording}
-        selectedId={isViewingLive ? activeRecording?.id ?? null : selectedRecording?.id ?? null}
+        selectedId={shownId}
         onSelect={selectRecording}
         onToggleRecord={(inPerson) => void handleToggleRecord(inPerson)}
         canRecordRoom={canRecordRoom}

@@ -387,6 +387,7 @@ class OatmealApp {
           this.viewItem('Default Text Size', 'CmdOrCtrl+0', 'text-reset'),
           { type: 'separator' },
           this.viewItem('Search', 'CmdOrCtrl+F', 'search'),
+          this.viewItem('Calendar', 'CmdOrCtrl+D', 'calendar'),
           { type: 'separator' },
           // Intentionally remap Reload to Cmd+Shift+R so Cmd+R never wipes an active recording!
           ...(isDev

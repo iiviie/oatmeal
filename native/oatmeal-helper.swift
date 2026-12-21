@@ -4,6 +4,7 @@ import AudioToolbox
 import AVFoundation
 import CoreGraphics
 import AppKit
+import Accelerate
 
 // MARK: - JSON Helpers
 
@@ -1097,10 +1098,322 @@ func computePeaks(url: URL, barCount: Int = 120) -> ([Float], Double) {
     return (peaks, duration)
 }
 
-func mixAndGeneratePeaks(outDir: URL, fallbackDuration: Double) -> MixResult {
+// MARK: - Speaker Bleed Removal
+
+/// Random access to one stem as float samples; anything outside the file reads as silence.
+final class StemReader {
+    private let file: AVAudioFile
+    private let block: AVAudioPCMBuffer
+    private var blockStart: Int64 = 0
+    let length: Int64
+    let channels: Int
+
+    init?(_ url: URL) {
+        guard let file = try? AVAudioFile(forReading: url), file.length > 0,
+              let block = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 65536) else { return nil }
+        self.file = file
+        self.block = block
+        length = file.length
+        channels = Int(file.processingFormat.channelCount)
+    }
+
+    /// Channel past the last one reads the last one, so mono fills both sides.
+    func read(_ channel: Int, at start: Int64, into out: inout [Float], count: Int) {
+        var done = 0
+        while done < count {
+            let pos = start + Int64(done)
+            if pos < 0 || pos >= length {
+                out[done] = 0
+                done += 1
+                continue
+            }
+            if pos < blockStart || pos >= blockStart + Int64(block.frameLength) {
+                file.framePosition = pos
+                block.frameLength = 0
+                guard (try? file.read(into: block)) != nil, block.frameLength > 0 else {
+                    while done < count { out[done] = 0; done += 1 }
+                    return
+                }
+                blockStart = pos
+            }
+            guard let data = block.floatChannelData?[min(channel, channels - 1)] else { return }
+            let offset = Int(pos - blockStart)
+            let n = min(count - done, Int(block.frameLength) - offset)
+            for i in 0..<n { out[done + i] = data[offset + i] }
+            done += n
+        }
+    }
+}
+
+/// Real FFT in vDSP's packed layout: re[0] is DC and im[0] is Nyquist.
+final class RealFFT {
+    let n: Int
+    private let log2n: vDSP_Length
+    private let setup: FFTSetup
+    var re: [Float]
+    var im: [Float]
+
+    init(log2n: Int) {
+        n = 1 << log2n
+        self.log2n = vDSP_Length(log2n)
+        setup = vDSP_create_fftsetup(vDSP_Length(log2n), FFTRadix(kFFTRadix2))!
+        re = [Float](repeating: 0, count: n / 2)
+        im = [Float](repeating: 0, count: n / 2)
+    }
+
+    deinit { vDSP_destroy_fftsetup(setup) }
+
+    func forward(_ x: [Float]) {
+        re.withUnsafeMutableBufferPointer { r in
+            im.withUnsafeMutableBufferPointer { i in
+                var split = DSPSplitComplex(realp: r.baseAddress!, imagp: i.baseAddress!)
+                x.withUnsafeBytes {
+                    vDSP_ctoz($0.bindMemory(to: DSPComplex.self).baseAddress!, 2, &split, 1, vDSP_Length(n / 2))
+                }
+                vDSP_fft_zrip(setup, &split, 1, log2n, FFTDirection(FFT_FORWARD))
+            }
+        }
+    }
+
+    /// Scaled so that inverse(forward(x)) == x.
+    func inverse(into x: inout [Float]) {
+        re.withUnsafeMutableBufferPointer { r in
+            im.withUnsafeMutableBufferPointer { i in
+                var split = DSPSplitComplex(realp: r.baseAddress!, imagp: i.baseAddress!)
+                vDSP_fft_zrip(setup, &split, 1, log2n, FFTDirection(FFT_INVERSE))
+                x.withUnsafeMutableBytes {
+                    vDSP_ztoc(&split, 1, $0.bindMemory(to: DSPComplex.self).baseAddress!, 2, vDSP_Length(n / 2))
+                }
+            }
+        }
+        var scale = 1 / Float(2 * n)
+        vDSP_vsmul(x, 1, &scale, &x, 1, vDSP_Length(n))
+    }
+}
+
+/**
+ * On laptop speakers the mic also hears the call. That copy is not in step with the call's own
+ * track, so summing the two makes the other person speak twice. This measures the delay, lines
+ * the mic up with the call, and turns down whatever in the mic is only the call.
+ */
+final class BleedRemover {
+    static let hop = 512
+    private static let bins = hop
+    private static let reverbDecay: Float = 0.7
+    private static let overSubtract: Float = 4
+    private static let floorGain: Float = 0.04
+
+    /// Mic delay in frames, by position in the recording.
+    private let lags: [(at: Int64, lag: Int64)]
+    private let coupling: [Float]
+    private let sys: StemReader
+    private let mic: StemReader
+
+    private let fftS = RealFFT(log2n: 10)
+    private let fftM = RealFFT(log2n: 10)
+    private let window: [Float]
+    private var frameS = [Float](repeating: 0, count: hop * 2)
+    private var frameM = [Float](repeating: 0, count: hop * 2)
+    private var overlap = [Float](repeating: 0, count: hop)
+    private var callPower = [Float](repeating: 0, count: bins)
+    private var gains = [Float](repeating: 1, count: bins)
+    private var a = [Float](repeating: 0, count: hop)
+    private var b = [Float](repeating: 0, count: hop)
+    private var time = [Float](repeating: 0, count: hop * 2)
+
+    var delaysMs: [Double] { lags.map { Double($0.lag) / 48 } }
+
+    /// Nil when the mic does not hear the call (headphones), or there is too little to tell.
+    init?(system: URL, mic micURL: URL) {
+        guard let sys = StemReader(system), let mic = StemReader(micURL) else { return nil }
+        self.sys = sys
+        self.mic = mic
+        window = (0..<BleedRemover.hop * 2).map { sin(Float.pi * (Float($0) + 0.5) / Float(BleedRemover.hop * 2)) }
+        lags = BleedRemover.findLags(sys: sys, mic: mic)
+        guard !lags.isEmpty else { return nil }
+        coupling = BleedRemover.measureCoupling(sys: sys, mic: mic, lags: lags, window: window)
+    }
+
+    private static func mono(_ r: StemReader, at start: Int64, count: Int) -> [Float] {
+        var l = [Float](repeating: 0, count: count)
+        r.read(0, at: start, into: &l, count: count)
+        guard r.channels > 1 else { return l }
+        var right = [Float](repeating: 0, count: count)
+        r.read(1, at: start, into: &right, count: count)
+        return vDSP.multiply(0.5, vDSP.add(l, right))
+    }
+
+    // Phase correlation at 12 kHz over 11 s windows; a real copy gives one very sharp peak
+    private static func findLags(sys: StemReader, mic: StemReader) -> [(at: Int64, lag: Int64)] {
+        let decimate = 4, size = 1 << 17, maxLag = 6000
+        let span = size * decimate
+        let total = max(sys.length, mic.length)
+        let step = max(Int64(span), total / 60)
+        let fs = RealFFT(log2n: 18), fm = RealFFT(log2n: 18)
+        var found: [(at: Int64, lag: Int64)] = []
+
+        func shrink(_ x: [Float]) -> [Float] {
+            var y = [Float](repeating: 0, count: size * 2)
+            for i in 0..<size { y[i] = x[i * 4] + x[i * 4 + 1] + x[i * 4 + 2] + x[i * 4 + 3] }
+            return y
+        }
+
+        var start: Int64 = 0
+        while start < total {
+            defer { start += step }
+            let s = mono(sys, at: start, count: span)
+            guard vDSP.rootMeanSquare(s) > 0.002 else { continue }
+            let m = mono(mic, at: start, count: span)
+            guard vDSP.rootMeanSquare(m) > 0.0003 else { continue }
+            fs.forward(shrink(s))
+            fm.forward(shrink(m))
+            var biggest: Float = 0
+            for k in 1..<fs.n / 2 {
+                let re = fm.re[k] * fs.re[k] + fm.im[k] * fs.im[k]
+                let im = fm.im[k] * fs.re[k] - fm.re[k] * fs.im[k]
+                fm.re[k] = re
+                fm.im[k] = im
+                biggest = max(biggest, re * re + im * im)
+            }
+            let eps = biggest.squareRoot() * 1e-6 + 1e-20
+            fm.re[0] = 0
+            fm.im[0] = 0
+            for k in 1..<fs.n / 2 {
+                let mag = (fm.re[k] * fm.re[k] + fm.im[k] * fm.im[k]).squareRoot() + eps
+                fm.re[k] /= mag
+                fm.im[k] /= mag
+            }
+            var r = [Float](repeating: 0, count: fm.n)
+            fm.inverse(into: &r)
+            var best = 0
+            var peak: Float = 0
+            var near: [Float] = []
+            near.reserveCapacity(maxLag * 2 + 1)
+            for k in -maxLag...maxLag {
+                let v = abs(r[(k + fm.n) % fm.n])
+                near.append(v)
+                if v > peak { peak = v; best = k }
+            }
+            near.sort()
+            // Unrelated tracks stay under about 25 here; a speaker picked up by the mic is in the hundreds
+            if peak > 60 * near[near.count / 2] {
+                found.append((at: start + Int64(span / 2), lag: Int64(-best * decimate)))
+            }
+        }
+        // One stray window is not evidence
+        let sorted = found.map(\.lag).sorted()
+        guard let median = sorted.isEmpty ? nil : sorted[sorted.count / 2] else { return [] }
+        if found.count == 1 && total > Int64(span) * 3 { return [] }
+        return found.filter { f in
+            abs(f.lag - median) < 96 || found.contains { $0.at != f.at && abs($0.lag - f.lag) < 96 }
+        }
+    }
+
+    private static func lag(_ lags: [(at: Int64, lag: Int64)], at pos: Int64) -> Int64 {
+        lags.min { abs($0.at - pos) < abs($1.at - pos) }!.lag
+    }
+
+    /// Typical mic-to-call power ratio per frequency while the call is playing.
+    private static func measureCoupling(
+        sys: StemReader, mic: StemReader, lags: [(at: Int64, lag: Int64)], window: [Float]
+    ) -> [Float] {
+        let n = hop * 2, buckets = 100
+        var hist = [Int32](repeating: 0, count: bins * buckets)
+        let fs = RealFFT(log2n: 10), fm = RealFFT(log2n: 10)
+        var call = [Float](repeating: 0, count: bins)
+        for w in lags {
+            let count = 48000 * 10
+            let s = mono(sys, at: w.at - Int64(count / 2), count: count)
+            let m = mono(mic, at: w.at - Int64(count / 2) - w.lag, count: count)
+            for k in 0..<bins { call[k] = 0 }
+            var pos = 0
+            while pos + n <= count {
+                fs.forward(vDSP.multiply(window, s[pos..<pos + n]))
+                fm.forward(vDSP.multiply(window, m[pos..<pos + n]))
+                for k in 1..<bins {
+                    let ps = fs.re[k] * fs.re[k] + fs.im[k] * fs.im[k]
+                    // Only where the call is present now, not in its tail
+                    let present = ps > call[k] * reverbDecay && ps > 1e-3
+                    call[k] = max(ps, call[k] * reverbDecay)
+                    guard present else { continue }
+                    let pm = fm.re[k] * fm.re[k] + fm.im[k] * fm.im[k]
+                    let db = 10 * log10(pm / ps + 1e-9)
+                    hist[k * buckets + max(0, min(buckets - 1, Int(db) + 80))] += 1
+                }
+                pos += hop
+            }
+        }
+        return (0..<bins).map { k in
+            let row = hist[(k * buckets)..<((k + 1) * buckets)]
+            let total = row.reduce(0, +)
+            guard total > 20 else { return 1 }
+            var seen: Int32 = 0
+            for (i, c) in row.enumerated() {
+                seen += c
+                if seen * 2 >= total { return pow(10, Float(i - 80) / 10) }
+            }
+            return 1
+        }
+    }
+
+    /// Cleaned, lined-up mic for the hop starting at `pos`. Call with consecutive hops.
+    func next(at pos: Int64, into out: inout [Float]) {
+        let hop = BleedRemover.hop, bins = BleedRemover.bins
+        // The window spans this hop and the one after it, so nothing is delayed
+        for i in 0..<hop {
+            frameS[i] = frameS[i + hop]
+            frameM[i] = frameM[i + hop]
+        }
+        if pos == 0 { load(at: 0, half: 0) }
+        load(at: pos + Int64(hop), half: hop)
+
+        fftS.forward(vDSP.multiply(window, frameS))
+        fftM.forward(vDSP.multiply(window, frameM))
+        var target = [Float](repeating: 1, count: bins)
+        var micTotal: Float = 1e-9, keptTotal: Float = 0
+        for k in 1..<bins {
+            let ps = fftS.re[k] * fftS.re[k] + fftS.im[k] * fftS.im[k]
+            callPower[k] = max(ps, callPower[k] * BleedRemover.reverbDecay)
+            let pm = fftM.re[k] * fftM.re[k] + fftM.im[k] * fftM.im[k]
+            let bleed = coupling[k] * callPower[k] * BleedRemover.overSubtract
+            let keep = max(0, 1 - bleed / (pm + 1e-12))
+            target[k] = keep.squareRoot()
+            micTotal += pm
+            keptTotal += pm * keep
+        }
+        // Nearly all call: what is left is only fragments of it, so drop those too
+        let own = keptTotal / micTotal
+        let whole = min(1, own / 0.25)
+        for k in 1..<bins {
+            let around = (target[max(1, k - 1)] + 2 * target[k] + target[min(bins - 1, k + 1)]) / 4
+            let g = max(BleedRemover.floorGain, around * whole)
+            gains[k] = g < gains[k] ? 0.3 * gains[k] + 0.7 * g : 0.6 * gains[k] + 0.4 * g
+            fftM.re[k] *= gains[k]
+            fftM.im[k] *= gains[k]
+        }
+        fftM.re[0] = 0
+        fftM.im[0] = 0
+        fftM.inverse(into: &time)
+        for i in 0..<hop {
+            out[i] = overlap[i] + time[i] * window[i]
+            overlap[i] = time[i + hop] * window[i + hop]
+        }
+    }
+
+    private func load(at pos: Int64, half: Int) {
+        let hop = BleedRemover.hop
+        sys.read(0, at: pos, into: &a, count: hop)
+        sys.read(1, at: pos, into: &b, count: hop)
+        for i in 0..<hop { frameS[half + i] = (a[i] + b[i]) / 2 }
+        mic.read(0, at: pos - BleedRemover.lag(lags, at: pos), into: &a, count: hop)
+        for i in 0..<hop { frameM[half + i] = a[i] }
+    }
+}
+
+func mixAndGeneratePeaks(outDir: URL, fallbackDuration: Double, mixURL: URL? = nil) -> MixResult {
     let sysURL = outDir.appendingPathComponent("system.wav")
     let micURL = outDir.appendingPathComponent("mic.wav")
-    let mixedURL = outDir.appendingPathComponent("mixed.wav")
+    let mixedURL = mixURL ?? outDir.appendingPathComponent("mixed.wav")
     let peaksURL = outDir.appendingPathComponent("peaks.json")
 
     let sysFile = try? AVAudioFile(forReading: sysURL)
@@ -1123,15 +1436,24 @@ func mixAndGeneratePeaks(outDir: URL, fallbackDuration: Double) -> MixResult {
             AVLinearPCMIsBigEndianKey: false
         ]
         // Mix to a side file so an interrupted mix never leaves an unreadable mixed.wav
-        let partialURL = outDir.appendingPathComponent("mixed.partial.wav")
+        let partialURL = mixedURL.deletingPathExtension().appendingPathExtension("partial.wav")
         var mixOk = false
         if let outFile = try? AVAudioFile(forWriting: partialURL, settings: outSettings, commonFormat: .pcmFormatFloat32, interleaved: false),
            let outFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 2, interleaved: false) {
 
-            let chunk = 16384
+            let chunk = BleedRemover.hop * 32
             let sysBuf = sysFile.flatMap { AVAudioPCMBuffer(pcmFormat: $0.processingFormat, frameCapacity: AVAudioFrameCount(chunk)) }
             let micBuf = micFile.flatMap { AVAudioPCMBuffer(pcmFormat: $0.processingFormat, frameCapacity: AVAudioFrameCount(chunk)) }
             let outBuf = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: AVAudioFrameCount(chunk))
+
+            // Our recordings are 48 kHz; anything else is mixed as it is
+            let sameRate = sysFile?.processingFormat.sampleRate == sampleRate && micFile?.processingFormat.sampleRate == sampleRate
+            let bleed = sameRate ? BleedRemover(system: sysURL, mic: micURL) : nil
+            if let bleed {
+                logError("Speaker pickup removed from the mix, delays in ms: \(Set(bleed.delaysMs.map { Int($0.rounded()) }).sorted())")
+            }
+            var hopOut = [Float](repeating: 0, count: BleedRemover.hop)
+            var cleanMic = [Float](repeating: 0, count: chunk)
 
             var written: Int64 = 0
             var writeFailed = false
@@ -1145,7 +1467,14 @@ func mixAndGeneratePeaks(outDir: URL, fallbackDuration: Double) -> MixResult {
                 }
 
                 var micRead = 0
-                if let mf = micFile, let mb = micBuf, mf.framePosition < mf.length {
+                if let bleed {
+                    // `chunk` is a whole number of hops, so they stay consecutive
+                    for h in stride(from: 0, to: Int(toRead), by: BleedRemover.hop) {
+                        bleed.next(at: written + Int64(h), into: &hopOut)
+                        for i in 0..<min(BleedRemover.hop, Int(toRead) - h) { cleanMic[h + i] = hopOut[i] }
+                    }
+                    micRead = Int(toRead)
+                } else if let mf = micFile, let mb = micBuf, mf.framePosition < mf.length {
                     mb.frameLength = 0
                     try? mf.read(into: mb, frameCount: toRead)
                     micRead = Int(mb.frameLength)
@@ -1170,8 +1499,12 @@ func mixAndGeneratePeaks(outDir: URL, fallbackDuration: Double) -> MixResult {
                             sR = sysCh > 1 ? sd[1][i] : sL
                         }
                         var m: Float = 0
-                        if i < micRead, let md = micData {
-                            m = md[0][i]
+                        if i < micRead {
+                            if bleed != nil {
+                                m = cleanMic[i]
+                            } else if let md = micData {
+                                m = md[0][i]
+                            }
                         }
                         // Soft-clipped sum so neither voice nor remote call audio distorts
                         dstL[i] = tanh((sL + m) * 0.92)
@@ -1204,8 +1537,8 @@ func mixAndGeneratePeaks(outDir: URL, fallbackDuration: Double) -> MixResult {
         "system": sysPeaks.map { Double($0) },
         "mic": micPeaks.map { Double($0) }
     ]
-    if let data = try? JSONSerialization.data(withJSONObject: peaksDict, options: []) {
-        try? data.write(to: peaksURL)
+    if mixURL == nil, let data = try? JSONSerialization.data(withJSONObject: peaksDict, options: []) {
+        try? data.write(to: peaksURL, options: .atomic)
     }
 
     return MixResult(durationSec: durationSec, hasSystem: hasSystem, hasMic: hasMic, hasMixed: hasMixed)
@@ -1255,7 +1588,7 @@ func runRecord(outDirPath: String) {
 
 let args = CommandLine.arguments
 if args.count < 2 {
-    logError("Usage: oatmeal-helper <watch|record --out-dir <path>|permissions [--request-mic] [--request-system]>")
+    logError("Usage: oatmeal-helper <watch|record --out-dir <path>|permissions [--request-mic] [--request-system]|mix --dir <path> [--out <file>]>")
     exit(1)
 }
 
@@ -1271,6 +1604,17 @@ case "record":
         runRecord(outDirPath: args[idx + 1])
     } else {
         logError("Missing --out-dir <path>")
+        exit(1)
+    }
+case "mix":
+    // Rebuilds mixed.wav from the two stems, which are only read
+    if let idx = args.firstIndex(of: "--dir"), idx + 1 < args.count {
+        let out = args.firstIndex(of: "--out").flatMap { $0 + 1 < args.count ? URL(fileURLWithPath: args[$0 + 1]) : nil }
+        let result = mixAndGeneratePeaks(outDir: URL(fileURLWithPath: args[idx + 1]), fallbackDuration: 0, mixURL: out)
+        emitJSON(["type": "mixed", "ok": result.hasMixed, "durationSec": result.durationSec])
+        exit(result.hasMixed ? 0 : 1)
+    } else {
+        logError("Missing --dir <path>")
         exit(1)
     }
 default:

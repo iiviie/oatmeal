@@ -29,6 +29,7 @@ The first time, Oatmeal downloads its speech tools and model, so stay online unt
 - **Automatic Google Meet & Slack Huddle Detection (No Chrome Extension):**
   - Uses a native Swift macOS helper (`native/oatmeal-helper.swift`) subscribing to CoreAudio process audio events (`kAudioHardwarePropertyProcessObjectList`, `IsRunningInput`, `IsRunningOutput`), macOS window titles, and browser tab inspection across **Google Chrome, Brave Browser, Safari, Arc, and Microsoft Edge**.
   - Shows a non-focus-stealing **5-second cancellable top-right alert** before starting and stops automatically when the meeting ends.
+- **In-person meetings:** Choose **Record → In person** and Oatmeal records the room with the Mac's mic, tells up to eight people apart by voice, and labels them Person 1, Person 2 and so on. Click a label to give that person a name. This runs on your Mac and needs Apple Silicon; the first use downloads a 199 MB model ([Nemotron 3 Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization)).
 - **Full Dual-Stem Audio Recording (No Virtual Audio Driver Needed):**
   - Captures **System Audio** (`system.wav`, 48 kHz stereo PCM) via macOS 14.2+ **CoreAudio Process Tap** (`AudioHardwareCreateProcessTap`).
   - Simultaneously captures **Microphone** (`mic.wav`, 48 kHz PCM) via `AVAudioEngine`.

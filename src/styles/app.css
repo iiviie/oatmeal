@@ -10,6 +10,7 @@
 }
 
 .sidebar {
+  position: relative;
   width: var(--sidebar-w);
   flex-shrink: 0;
   display: flex;
@@ -377,6 +378,13 @@
   pointer-events: none;
 }
 
+.record-menu-anchor {
+  position: absolute;
+  z-index: 60;
+  top: 46px;
+  right: var(--inset);
+}
+
 .popover {
   pointer-events: auto;
   padding: 5px;
@@ -625,6 +633,56 @@
 .speaker-label.you {
   color: var(--accent-text);
 }
+
+.room .transcript-turn {
+  grid-template-columns: 84px minmax(0, 1fr) 44px;
+}
+
+.speaker-label {
+  min-width: 0;
+  padding-right: 10px;
+}
+
+.person-label {
+  max-width: 100%;
+  height: 22px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: inherit;
+  color: inherit;
+}
+
+.person-label:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.person-input {
+  position: relative;
+  z-index: 1;
+  width: 180px;
+  max-width: none;
+  height: 22px;
+  padding: 0 5px;
+  margin-left: -6px;
+  border: 1px solid var(--accent);
+  border-radius: 5px;
+  background: var(--bg-canvas);
+  color: var(--ink);
+  font: inherit;
+  outline: none;
+}
+
+/* Soft, equally bright hues, so people are easy to follow without shouting */
+.speaker-label.person-1 { color: #9cc3ff; }
+.speaker-label.person-2 { color: #f0b48a; }
+.speaker-label.person-3 { color: #9ad6b0; }
+.speaker-label.person-4 { color: #d9b0ee; }
+.speaker-label.person-5 { color: #e6d083; }
+.speaker-label.person-6 { color: #f2a6b8; }
+.speaker-label.person-7 { color: #8fd5da; }
+.speaker-label.person-8 { color: #c3c9a0; }
 
 .transcript-turn-text {
   user-select: text;

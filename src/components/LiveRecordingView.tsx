@@ -27,6 +27,7 @@ export const LiveRecordingView: React.FC<LiveRecordingViewProps> = ({
   const titleAtFocus = useRef(recording.title);
   const saveTitle = useRef<() => void>(() => {});
   const stopTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const inRoom = recording.source === 'in-person';
   const [stopping, setStopping] = useState(false);
   const targetLevels = useRef({ mic: 0, sys: 0 });
   const smoothLevels = useRef({ mic: 0.015, sys: 0.015 });
@@ -201,20 +202,20 @@ export const LiveRecordingView: React.FC<LiveRecordingViewProps> = ({
 
           <div className="meters">
             <div className="meter-row" title={recording.micDevice || 'Microphone'}>
-              <span className="meter-label">You</span>
+              <span className="meter-label">{inRoom ? 'Room' : 'You'}</span>
               <div className="meter-track">
                 <div ref={micBarRef} className="meter-fill" />
               </div>
               {!recording.micActive && <span className="meter-status">No microphone</span>}
             </div>
 
-            <div className="meter-row" title="Call audio">
+            {!inRoom && <div className="meter-row" title="Call audio">
               <span className="meter-label">Them</span>
               <div className="meter-track">
                 <div ref={sysBarRef} className="meter-fill" />
               </div>
               {!recording.systemActive && <span className="meter-status">No call audio</span>}
-            </div>
+            </div>}
           </div>
 
           <div className="live-actions">
@@ -230,6 +231,7 @@ export const LiveRecordingView: React.FC<LiveRecordingViewProps> = ({
               <Square size={10} fill="currentColor" strokeWidth={0} />
               {stopping ? 'Stopping…' : 'Stop'}
             </button>
+            {inRoom && <span className="live-hint">People are told apart after you stop</span>}
             {recording.autoTriggered && (
               <span className="live-hint">Stops when the call ends</span>
             )}

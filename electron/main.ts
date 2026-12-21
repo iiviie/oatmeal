@@ -53,7 +53,7 @@ import {
 } from './notesGenerator';
 import { NativeRecorder } from './recorder';
 import { LocalStorage } from './storage';
-import { TranscriberService } from './transcriber';
+import { rumbleBlocker, TranscriberService } from './transcriber';
 import { createTrayIcon } from './trayIcon';
 
 const execFileAsync = promisify(execFile);
@@ -543,6 +543,11 @@ class OatmealApp {
         {
           label: 'Start Manual Recording',
           click: () => void this.startRecording('manual', 'Untitled recording', undefined, undefined, false),
+        },
+        {
+          label: 'Record a Meeting in This Room',
+          visible: rumbleBlocker() === null,
+          click: () => void this.startRecording('in-person', 'In-person meeting'),
         }
       );
     }
@@ -950,7 +955,7 @@ class OatmealApp {
 
     try {
       folderPath = this.storage.createRecordingFolder(id, cleanTitle, startedAt);
-      const startInfo = await this.recorder.start(folderPath);
+      const startInfo = await this.recorder.start(folderPath, source === 'in-person');
       this.activeFolderPath = folderPath;
       this.activeRecording = {
         id,
@@ -1522,8 +1527,10 @@ class OatmealApp {
   private registerIpcHandlers(): void {
     ipcMain.handle('oatmeal:get-state', () => this.buildStateSnapshot());
 
-    ipcMain.handle('oatmeal:start-manual', (_e, title?: string) =>
-      this.startRecording('manual', title || 'Untitled recording', undefined, undefined, false)
+    ipcMain.handle('oatmeal:start-manual', (_e, title?: string, inPerson?: boolean) =>
+      inPerson === true
+        ? this.startRecording('in-person', title || 'In-person meeting')
+        : this.startRecording('manual', title || 'Untitled recording')
     );
 
     ipcMain.handle('oatmeal:stop-recording', () => this.stopActiveRecording(false));
@@ -1538,6 +1545,12 @@ class OatmealApp {
 
     ipcMain.handle('oatmeal:rename-recording', (_e, id: string, title: string) => {
       const updated = this.storage.renameRecording(id, title);
+      this.broadcastState();
+      return updated;
+    });
+
+    ipcMain.handle('oatmeal:rename-speaker', (_e, id: string, speaker: string, name: string) => {
+      const updated = this.storage.renameSpeaker(id, String(speaker), String(name));
       this.broadcastState();
       return updated;
     });

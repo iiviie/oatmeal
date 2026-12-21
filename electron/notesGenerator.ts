@@ -9,6 +9,7 @@ import {
   RecordingRecord,
   TranscriptSegment,
 } from '../shared/types';
+import { speakerLabel } from '../shared/speakers';
 
 export interface GeneratedNotesResult {
   title?: string;
@@ -344,14 +345,17 @@ async function runAgent(
   }
 }
 
-export function formatTranscriptForPrompt(segments: TranscriptSegment[]): string {
+export function formatTranscriptForPrompt(
+  segments: TranscriptSegment[],
+  names?: Record<string, string>
+): string {
   return segments
     .filter((s) => s.text.trim())
     .map((s) => {
       const total = Math.max(0, Math.floor(s.startSec));
       const mm = String(Math.floor(total / 60)).padStart(2, '0');
       const ss = String(total % 60).padStart(2, '0');
-      const speaker = s.speaker === 'you' ? 'You' : 'Them';
+      const speaker = speakerLabel(s.speaker, names);
       return `[${mm}:${ss}] ${speaker}: ${s.text.trim().replace(/\s+/g, ' ')}`;
     })
     .join('\n');
@@ -360,7 +364,7 @@ export function formatTranscriptForPrompt(segments: TranscriptSegment[]): string
 export function isGenericTitle(title: string): boolean {
   const t = (title || '').trim().toLowerCase();
   if (!t) return true;
-  if (t === 'slack huddle' || t === 'google meet' || t === 'untitled recording' || t === 'untitled meeting') {
+  if (t === 'slack huddle' || t === 'in-person meeting' || t === 'google meet' || t === 'untitled recording' || t === 'untitled meeting') {
     return true;
   }
   if (/^google meet \([a-z]{3}-[a-z]{4}-[a-z]{3}\)$/.test(t)) return true;
@@ -394,7 +398,9 @@ export function buildMeetingNotesPrompt(
     `   - ## Summary (2-3 crisp sentences capturing the outcome)`,
     `   - ## Key Decisions (concise bullets with **bold lead-in**)`,
     `   - ## Discussion Notes (key points grouped cleanly, no fluff)`,
-    `   - ## Action Items (Markdown checkboxes \`- [ ] **You:** ...\` or \`- [ ] **Them:** ...\`)`,
+    record.source === 'in-person'
+      ? `   - ## Action Items (Markdown checkboxes \`- [ ] **<speaker>:** ...\`, using the speaker labels exactly as written in the transcript)`
+      : `   - ## Action Items (Markdown checkboxes \`- [ ] **You:** ...\` or \`- [ ] **Them:** ...\`)`,
     `   - ## Open Questions (unresolved items or follow-ups)`,
     `3. Cite inline clickable timestamps like \`[04:12]\` next to important decisions, topics, and action items using timestamps from the transcript.`,
     `4. Never invent names, decisions, or facts that are not supported by the transcript. Ignore brief audio transcription glitches.`,
@@ -410,7 +416,7 @@ export function buildMeetingNotesPrompt(
 
 /** A prompt to paste into any chat assistant. Empty when there is no transcript to include. */
 export function buildNotesPromptForCopy(record: RecordingRecord): string {
-  const transcriptText = formatTranscriptForPrompt(record.transcript?.segments ?? []);
+  const transcriptText = formatTranscriptForPrompt(record.transcript?.segments ?? [], record.speakerNames);
   return transcriptText ? buildMeetingNotesPrompt(record, transcriptText, 'markdown') : '';
 }
 
@@ -599,7 +605,7 @@ export class NotesGeneratorService {
     }
 
     const requested = overrideProvider ?? settings.notesAgentProvider;
-    const transcriptText = formatTranscriptForPrompt(segments);
+    const transcriptText = formatTranscriptForPrompt(segments, record.speakerNames);
     if (!transcriptText) {
       throw new Error('This transcript has no speech in it, so there is nothing to summarize.');
     }
@@ -644,7 +650,7 @@ export class NotesGeneratorService {
     }
 
     const segments = record.transcript?.segments ?? [];
-    const transcriptText = formatTranscriptForPrompt(segments);
+    const transcriptText = formatTranscriptForPrompt(segments, record.speakerNames);
     const payload = {
       event: 'meeting.transcribed',
       recordingId: record.id,

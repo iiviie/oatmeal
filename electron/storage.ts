@@ -2,6 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import crypto from 'crypto';
+import { defaultSpeakerLabel, isRoomSpeaker } from '../shared/speakers';
 import {
   AppSettings,
   MeetingNotes,
@@ -554,6 +555,23 @@ export class LocalStorage {
     target.title = trimmed;
     this.saveRecording(target);
     return target;
+  }
+
+  /** An empty name goes back to "Person N". Notes that still say "Person N" take the name too. */
+  public renameSpeaker(id: string, speaker: string, name: string): RecordingRecord | null {
+    const record = this.findRecordingById(id);
+    if (!record || !isRoomSpeaker(speaker)) return null;
+    const clean = name.replace(/\s+/g, ' ').trim().slice(0, 60);
+    const label = defaultSpeakerLabel(speaker);
+    const names = { ...record.speakerNames };
+    if (clean && clean !== label) names[speaker] = clean;
+    else delete names[speaker];
+    record.speakerNames = names;
+    this.saveRecording(record);
+
+    const markdown = record.notes?.markdown;
+    const updated = markdown?.replace(new RegExp(`\\b${label}\\b`, 'g'), () => names[speaker] ?? label);
+    return updated && updated !== markdown ? this.saveNotes(id, updated) : record;
   }
 
   public findRecordingById(id: string): RecordingRecord | null {

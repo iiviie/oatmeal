@@ -17,7 +17,7 @@ import sys
 import tempfile
 import traceback
 import uuid
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 import numpy as np
 import soundfile as sf
@@ -206,6 +206,129 @@ def turns_from_rms(
     return coalesced
 
 
+def room_labels(
+    probs: np.ndarray,
+    frame_sec: float,
+    speech: List[Tuple[float, float]],
+    sure: float = 0.4,
+    faint: float = 0.12,
+) -> np.ndarray:
+    """
+    Who holds the floor in each frame, or -1. One person at a time: transcribing both sides of an
+    overlap would write the same words down twice. People far from the mic score low, so where
+    there is audible speech a faint match still counts.
+    """
+    if len(probs) == 0:
+        return np.zeros(0, dtype=int)
+    best = np.argmax(probs, axis=1)
+    top = probs[np.arange(len(probs)), best]
+    audible = np.zeros(len(probs), dtype=bool)
+    for st, en in speech:
+        audible[int(st / frame_sec) : int(en / frame_sec) + 1] = True
+    # Someone never clearly heard is more likely noise than one more person
+    heard = (probs > sure).sum(axis=0) * frame_sec >= 1.0
+    keep = ((top > sure) | (audible & (top > faint))) & heard[best]
+    return np.where(keep, best, -1)
+
+
+def turns_from_labels(
+    labels: np.ndarray,
+    frame_sec: float,
+    min_turn_sec: float = 0.3,
+    interjection_sec: float = 0.45,
+    pause_split_sec: float = 1.25,
+    max_turn_sec: float = 22.0,
+    pad_sec: float = 0.15,
+) -> List[Tuple[int, float, float]]:
+    """Speaker turns (speaker, start, end) in time order, never overlapping."""
+    runs: List[List[int]] = []
+    edges = np.flatnonzero(np.diff(labels)) + 1
+    for st, en in zip(np.r_[0, edges], np.r_[edges, len(labels)]):
+        if en > st and labels[st] >= 0:
+            runs.append([int(labels[st]), int(st), int(en)])
+
+    pause = pause_split_sec / frame_sec
+
+    def join(items: List[List[int]]) -> List[List[int]]:
+        out: List[List[int]] = []
+        for run in items:
+            if out and out[-1][0] == run[0] and run[1] - out[-1][2] <= pause:
+                out[-1][2] = run[2]
+            else:
+                out.append(list(run))
+        return out
+
+    # Join first, so a word broken up by flicker is not dropped piece by piece
+    runs = join(runs)
+    kept: List[List[int]] = []
+    for i, run in enumerate(runs):
+        length = (run[2] - run[1]) * frame_sec
+        inside = 0 < i < len(runs) - 1 and runs[i - 1][0] == runs[i + 1][0]
+        if length < (interjection_sec if inside else min_turn_sec):
+            continue
+        kept.append(run)
+    runs = join(kept)
+
+    turns: List[Tuple[int, float, float]] = []
+    limit = int(max_turn_sec / frame_sec)
+    for i, (who, st, en) in enumerate(runs):
+        # Neighbours share the gap between them, so no sound is transcribed twice
+        lo = (runs[i - 1][2] + st) // 2 if i else 0
+        hi = (en + runs[i + 1][1]) // 2 if i + 1 < len(runs) else len(labels)
+        pad = int(pad_sec / frame_sec)
+        st, en = max(lo, st - pad), min(hi, en + pad)
+        while en - st > limit:
+            # Cut in the longest pause late in the window, or at the limit if there is none
+            window = labels[st + limit // 3 : st + limit] == who
+            gaps = np.flatnonzero(np.diff(np.r_[1, window.astype(int), 1]))
+            cut = st + limit
+            if len(gaps):
+                pairs = gaps.reshape(-1, 2)
+                a, b = pairs[int(np.argmax(pairs[:, 1] - pairs[:, 0]))]
+                cut = st + limit // 3 + int(a + b) // 2
+            turns.append((who, st * frame_sec, cut * frame_sec))
+            st = cut
+        turns.append((who, st * frame_sec, en * frame_sec))
+    return turns
+
+
+def find_room_turns(wav_path: str, model_path: str) -> List[Tuple[str, float, float]]:
+    """Speaker turns of a single-mic room recording, named person-1, person-2… by first arrival."""
+    from mlx_audio.vad import load as load_vad
+
+    with sf.SoundFile(wav_path) as wav:
+        speech = scan_turns(wav)
+        if not speech:
+            return []
+        wav.seek(0)
+        model = load_vad(model_path)
+        total = max(1, len(wav))
+        done = 0
+
+        def blocks():
+            nonlocal done
+            while True:
+                data = wav.read(wav.samplerate * 30, dtype="float32", always_2d=True)
+                if len(data) == 0:
+                    return
+                done += len(data)
+                yield np.nan_to_num(to_mono(data))
+                emit_event({"type": "progress", "speaker": "room", "pct": int(done / total * 100)})
+
+        probs = [np.array(r.speaker_probs) for r in model.generate_stream(blocks(), wav.samplerate)]
+    del model
+    release_gpu_cache()
+    if not probs:
+        return []
+
+    frame_sec = 0.01
+    turns = turns_from_labels(room_labels(np.concatenate(probs), frame_sec, speech), frame_sec)
+    order: dict = {}
+    for who, _, _ in turns:
+        order.setdefault(who, f"person-{len(order) + 1}")
+    return [(order[who], st, en) for who, st, en in turns]
+
+
 def to_mono(data: np.ndarray) -> np.ndarray:
     return data[:, 0] if data.shape[1] == 1 else np.mean(data, axis=1)
 
@@ -253,6 +376,7 @@ def transcribe_stem(
     speaker: str,
     language: str,
     tmp_dir: str,
+    room_turns: Optional[List[Tuple[str, float, float]]] = None,
 ) -> List[dict]:
     if os.path.getsize(wav_path) == 0:
         return []
@@ -261,12 +385,20 @@ def transcribe_stem(
     except Exception as err:
         raise RuntimeError(f"Could not read the {speaker} audio: {err}") from err
     with wav:
-        return transcribe_wav(model, wav, speaker, language, tmp_dir)
+        return transcribe_wav(model, wav, speaker, language, tmp_dir, room_turns)
 
 
-def transcribe_wav(model, wav: sf.SoundFile, speaker: str, language: str, tmp_dir: str) -> List[dict]:
+def transcribe_wav(
+    model,
+    wav: sf.SoundFile,
+    speaker: str,
+    language: str,
+    tmp_dir: str,
+    room_turns: Optional[List[Tuple[str, float, float]]] = None,
+) -> List[dict]:
+    """`speaker` names the stem in progress events; each room turn carries its own speaker."""
     sr = wav.samplerate
-    turns = scan_turns(wav)
+    turns = room_turns if room_turns is not None else [(speaker, st, en) for st, en in scan_turns(wav)]
     if not turns:
         return []
 
@@ -280,7 +412,7 @@ def transcribe_wav(model, wav: sf.SoundFile, speaker: str, language: str, tmp_di
     elif language == "hi":
         kwargs["language"] = "Hindi"
 
-    for idx, (st, en) in enumerate(turns):
+    for idx, (who, st, en) in enumerate(turns):
         wav.seek(int(round(st * sr)))
         chunk = to_mono(wav.read(int(round((en - st) * sr)), dtype="float32", always_2d=True))
 
@@ -304,7 +436,7 @@ def transcribe_wav(model, wav: sf.SoundFile, speaker: str, language: str, tmp_di
             segments.append(
                 {
                     "id": str(uuid.uuid4()),
-                    "speaker": speaker,
+                    "speaker": who,
                     "startSec": round(float(st), 3),
                     "endSec": round(float(en), 3),
                     "text": text,
@@ -336,6 +468,8 @@ def main() -> int:
     parser.add_argument("--system", help="Path to 16kHz mono system WAV")
     parser.add_argument("--language", default="hinglish", choices=["hinglish", "en", "hi"])
     parser.add_argument("--model", default=MODEL_ID)
+    parser.add_argument("--speaker-model", help="Folder of the speaker model; the mic then holds a whole room")
+    parser.add_argument("--speakers-only", action="store_true", help="Write the room's speaker turns and stop")
     parser.add_argument("--out", required=True, help="Output JSON path")
     args = parser.parse_args()
 
@@ -346,6 +480,19 @@ def main() -> int:
     for path in (args.mic, args.system):
         if path and not os.path.exists(path):
             raise RuntimeError(f"Audio file is missing: {path}")
+
+    room_turns = None
+    if args.speaker_model and args.mic:
+        emit_event({"type": "status", "stage": "finding-speakers", "detail": "Working out who is speaking…"})
+        room_turns = find_room_turns(args.mic, args.speaker_model)
+    if args.speakers_only:
+        with open(args.out, "w", encoding="utf-8") as f:
+            json.dump(
+                {"turns": [{"speaker": w, "startSec": round(a, 3), "endSec": round(b, 3)} for w, a, b in room_turns or []]},
+                f,
+            )
+        emit_event({"type": "done"})
+        return 0
 
     emit_event({"type": "status", "stage": "loading", "detail": "Loading Rumble-2-Flash (Metal GPU)…"})
 
@@ -363,10 +510,12 @@ def main() -> int:
                 {
                     "type": "status",
                     "stage": "transcribing-mic",
-                    "detail": "Transcribing your voice (You) with Rumble-2-Flash…",
+                    "detail": "Transcribing the room…"
+                    if room_turns is not None
+                    else "Transcribing your voice (You) with Rumble-2-Flash…",
                 }
             )
-            mic_segments = transcribe_stem(model, args.mic, "you", args.language, tmp_dir)
+            mic_segments = transcribe_stem(model, args.mic, "you", args.language, tmp_dir, room_turns)
 
         if args.system:
             emit_event(

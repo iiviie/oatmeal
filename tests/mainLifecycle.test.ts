@@ -90,6 +90,7 @@ vi.mock('../electron/meetingDetector', () => ({
   },
 }));
 vi.mock('../electron/transcriber', () => ({
+  rumbleBlocker: () => null,
   TranscriberService: class {
     getLocalModelStatus = () => ({});
     ensureLocalModel = h.ensureLocalModel;

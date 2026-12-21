@@ -1,4 +1,5 @@
-import React, { memo, useCallback, useEffect, useRef } from 'react';
+import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { defaultSpeakerLabel, isRoomSpeaker, speakerLabel } from '@shared/speakers';
 import { RecordingRecord, TranscriptSegment, TranscriptionProgress, TranscriptionSetup } from '@shared/types';
 import { formatClock } from '../utils/format';
 
@@ -9,6 +10,7 @@ interface TranscriptPanelProps {
   onTranscribe: () => void;
   onSeekTo: (sec: number) => void;
   onOpenSettings: () => void;
+  onRenameSpeaker?: (speaker: string, name: string) => void;
   setup?: TranscriptionSetup;
 }
 
@@ -16,15 +18,69 @@ interface TranscriptTurnProps {
   seg: TranscriptSegment;
   isActive: boolean;
   startsTurn: boolean;
+  label: string;
   onSeekTo: (sec: number) => void;
+  onRename: (speaker: string, name: string) => void;
 }
+
+/** Click a person's label to name them everywhere in this meeting. */
+const PersonLabel: React.FC<{ speaker: string; label: string; onRename: (name: string) => void }> = ({
+  speaker,
+  label,
+  onRename,
+}) => {
+  const [draft, setDraft] = useState<string | null>(null);
+  const cancelled = useRef(false);
+  if (draft === null) {
+    return (
+      <button
+        type="button"
+        className="person-label"
+        title={`Name ${label}`}
+        onClick={() => {
+          cancelled.current = false;
+          setDraft(label === defaultSpeakerLabel(speaker) ? '' : label);
+        }}
+      >
+        {label}
+      </button>
+    );
+  }
+  return (
+    <input
+      className="person-input"
+      autoFocus
+      value={draft}
+      placeholder={defaultSpeakerLabel(speaker)}
+      aria-label={`Name for ${label}`}
+      maxLength={60}
+      onChange={(e) => setDraft(e.target.value)}
+      onFocus={(e) => e.currentTarget.select()}
+      onBlur={() => {
+        const name = draft.trim();
+        setDraft(null);
+        if (!cancelled.current && (name || defaultSpeakerLabel(speaker)) !== label) onRename(name);
+      }}
+      onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing) return;
+        if (e.key === 'Escape') cancelled.current = true;
+        if (e.key === 'Escape' || e.key === 'Enter') {
+          e.stopPropagation();
+          e.currentTarget.blur();
+        }
+      }}
+    />
+  );
+};
 
 // Memoized: playback ticks re-render the panel, and long meetings have thousands of turns.
 const TranscriptTurn = memo(function TranscriptTurn({
   seg,
   isActive,
   startsTurn,
+  label,
   onSeekTo,
+  onRename,
 }: TranscriptTurnProps) {
   return (
     <div
@@ -33,9 +89,15 @@ const TranscriptTurn = memo(function TranscriptTurn({
       aria-current={isActive ? 'true' : undefined}
     >
       <span className={startsTurn ? `speaker-label ${seg.speaker}` : 'speaker-label'}>
-        <span className={startsTurn ? undefined : 'sr-only'}>
-          {seg.speaker === 'you' ? 'You' : 'Them'}
-        </span>
+        {startsTurn && isRoomSpeaker(seg.speaker) ? (
+          <PersonLabel
+            speaker={seg.speaker}
+            label={label}
+            onRename={(name) => onRename(seg.speaker, name)}
+          />
+        ) : (
+          <span className={startsTurn ? undefined : 'sr-only'}>{label}</span>
+        )}
       </span>
       <p className="transcript-turn-text">{seg.text}</p>
       <button
@@ -61,6 +123,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   onTranscribe,
   onSeekTo,
   onOpenSettings,
+  onRenameSpeaker,
   setup,
 }) => {
   const listRef = useRef<HTMLDivElement>(null);
@@ -91,6 +154,16 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
     onSeekToRef.current = onSeekTo;
   });
   const seekTo = useCallback((sec: number) => onSeekToRef.current(sec), []);
+
+  const onRenameRef = useRef(onRenameSpeaker);
+  useEffect(() => {
+    onRenameRef.current = onRenameSpeaker;
+  });
+  const rename = useCallback(
+    (speaker: string, name: string) => onRenameRef.current?.(speaker, name),
+    []
+  );
+  const labelOf = (speaker: string) => speakerLabel(speaker, recording.speakerNames);
 
   // Follow playback only while the previous active turn is on screen, so scrolling away wins.
   useEffect(() => {
@@ -156,7 +229,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
       )}
 
       {!isBusy && transcript && transcript.segments.length > 0 && (
-        <div ref={listRef}>
+        <div ref={listRef} className={recording.source === 'in-person' ? 'room' : undefined}>
           {transcript.segments.map((seg, i) => {
             const isActive =
               currentTimeSec > 0.05 &&
@@ -167,8 +240,10 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                 key={seg.id}
                 seg={seg}
                 isActive={isActive}
-                startsTurn={transcript.segments[i - 1]?.speaker !== seg.speaker}
+                startsTurn={i === 0 || labelOf(transcript.segments[i - 1].speaker) !== labelOf(seg.speaker)}
+                label={labelOf(seg.speaker)}
                 onSeekTo={seekTo}
+                onRename={rename}
               />
             );
           })}

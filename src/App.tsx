@@ -8,16 +8,17 @@ import {
   Pencil,
   RefreshCw,
   Trash2,
-  type LucideIcon,
 } from 'lucide-react';
 import { AppSettings, AppStateSnapshot, RecordingRecord } from '@shared/types';
+import { speakerLabel } from '@shared/speakers';
+import { ActionMenu, type ActionMenuItem } from './components/ActionMenu';
 import { AudioPlayerCard } from './components/AudioPlayerCard';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LiveRecordingView } from './components/LiveRecordingView';
 import { clearNotesDraft, describeMissingAgent, NotesPanel } from './components/NotesPanel';
 import { SettingsPopover } from './components/SettingsPopover';
 import { SetupScreen } from './components/SetupScreen';
-import { Sidebar } from './components/Sidebar';
+import { ROOM_HINT, Sidebar } from './components/Sidebar';
 import { TranscriptPanel } from './components/TranscriptPanel';
 import {
   filterRecordings,
@@ -204,7 +205,7 @@ export const App: React.FC = () => {
     [recordings, query]
   );
 
-  const handleToggleRecord = useCallback(async () => {
+  const handleToggleRecord = useCallback(async (inPerson = false) => {
     if (recordBusyRef.current) return;
     recordBusyRef.current = true;
     try {
@@ -212,7 +213,7 @@ export const App: React.FC = () => {
         const saved = await window.oatmeal.stopRecording();
         if (saved && selectedIdRef.current === activeRecording.id) setSelectedId(saved.id);
       } else {
-        const started = await window.oatmeal.startManualRecording();
+        const started = await window.oatmeal.startManualRecording(undefined, inPerson);
         if (started) setSelectedId(started.id);
       }
     } catch (err) {
@@ -370,6 +371,7 @@ export const App: React.FC = () => {
     );
   }
 
+  const canRecordRoom = state.localModel.appleSilicon !== false;
   const permNeedsAttention =
     state.permissions.microphone === 'denied' || state.permissions.systemAudio === 'denied';
 
@@ -401,13 +403,7 @@ export const App: React.FC = () => {
     const segments = transcript?.segments ?? [];
     const onNotes = detailTab === 'notes';
 
-    const menu: Array<{
-      label: string;
-      hint?: string;
-      icon: LucideIcon;
-      danger?: boolean;
-      run: () => void;
-    }> = [];
+    const menu: ActionMenuItem[] = [];
     if (
       notesIdle &&
       hasNotes &&
@@ -464,7 +460,7 @@ export const App: React.FC = () => {
             : segments
                 .map(
                   (s) =>
-                    `[${formatClock(s.startSec)}] ${s.speaker === 'you' ? 'You' : 'Them'}: ${s.text}`
+                    `[${formatClock(s.startSec)}] ${speakerLabel(s.speaker, selectedRecording.speakerNames)}: ${s.text}`
                 )
                 .join('\n')
         );
@@ -473,20 +469,6 @@ export const App: React.FC = () => {
       },
     };
   })();
-
-  const onMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    e.stopPropagation();
-    if (e.key === 'Escape' || e.key === 'Tab') {
-      e.preventDefault();
-      setMenuOpen(false);
-    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault();
-      const items = Array.from(e.currentTarget.querySelectorAll('button'));
-      const at = items.indexOf(document.activeElement as HTMLButtonElement);
-      const step = e.key === 'ArrowDown' ? 1 : -1;
-      items[(at + step + items.length) % items.length]?.focus();
-    }
-  };
 
   return (
     <div className="app-shell">
@@ -498,7 +480,8 @@ export const App: React.FC = () => {
         activeRecording={activeRecording}
         selectedId={isViewingLive ? activeRecording?.id ?? null : selectedRecording?.id ?? null}
         onSelect={selectRecording}
-        onToggleRecord={() => void handleToggleRecord()}
+        onToggleRecord={(inPerson) => void handleToggleRecord(inPerson)}
+        canRecordRoom={canRecordRoom}
         watcher={state.watcher}
         settingsOpen={settingsOpen}
         onToggleSettings={() => {
@@ -584,30 +567,7 @@ export const App: React.FC = () => {
         </div>
 
         {menuOpen && detail && (
-          <>
-            <div className="popover-backdrop" onClick={() => setMenuOpen(false)} />
-            <div className="popover-anchor">
-              <div className="popover" role="menu" aria-label="Meeting actions" onKeyDown={onMenuKeyDown}>
-                {detail.menu.map((item, i) => (
-                  <button
-                    key={item.label}
-                    type="button"
-                    role="menuitem"
-                    autoFocus={i === 0}
-                    className={`menu-item ${item.danger ? 'danger' : ''}`}
-                    title={item.hint}
-                    onClick={() => {
-                      setMenuOpen(false);
-                      item.run();
-                    }}
-                  >
-                    <item.icon size={15} strokeWidth={1.75} />
-                    <span>{item.label}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          </>
+          <ActionMenu label="Meeting actions" items={detail.menu} onClose={() => setMenuOpen(false)} />
         )}
 
         {confirmDeleteOpen && selectedRecording && (
@@ -763,9 +723,15 @@ export const App: React.FC = () => {
                         'Could not transcribe this recording.'
                       )
                     }
+                    onRenameSpeaker={(speaker, name) =>
+                      void attempt(
+                        window.oatmeal.renameSpeaker(selectedRecording.id, speaker, name),
+                        'Could not rename this person.'
+                      )
+                    }
                     onSeekTo={handleSeekTo}
                     onOpenSettings={() => setSettingsOpen(true)}
-                      />
+                  />
                 )}
               </ErrorBoundary>
             </div>
@@ -797,17 +763,32 @@ export const App: React.FC = () => {
                     ? 'Google Meet and Slack calls record themselves.'
                     : 'Google Meet and Slack calls are noticed automatically.'}
               </p>
-              <button
-                type="button"
-                className="btn primary"
-                title="⌘R"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  void handleToggleRecord();
-                }}
-              >
-                Record now
-              </button>
+              <div className="button-row">
+                <button
+                  type="button"
+                  className="btn primary"
+                  title="⌘R"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    void handleToggleRecord();
+                  }}
+                >
+                  Record now
+                </button>
+                {canRecordRoom && (
+                  <button
+                    type="button"
+                    className="btn"
+                    title={ROOM_HINT}
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      void handleToggleRecord(true);
+                    }}
+                  >
+                    In person
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         )}

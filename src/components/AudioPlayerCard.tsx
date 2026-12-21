@@ -502,7 +502,7 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
             {currentSpeed}×
           </button>
 
-        <div className="segmented" role="group" aria-label="Who to hear">
+        {recording.source !== 'in-person' && <div className="segmented" role="group" aria-label="Who to hear">
             <button
               type="button"
               className={`seg ${track === 'all' ? 'active' : ''}`}
@@ -546,7 +546,7 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
             >
               You
             </button>
-          </div>
+          </div>}
       </div>
     </div>
   );

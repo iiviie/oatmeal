@@ -101,6 +101,7 @@ export function filterRecordings(recordings: RecordingRecord[], query: string): 
       r.title,
       getSourceLabel(r.source),
       r.notes?.markdown,
+      ...Object.values(r.speakerNames ?? {}),
       ...(r.transcript?.segments ?? []).map((s) => s.text),
     ]
       .filter(Boolean)
@@ -134,6 +135,8 @@ export function getSourceLabel(source: MeetingSource, compact = false): string {
       return compact ? 'Meet' : 'Google Meet';
     case 'slack-huddle':
       return compact ? 'Huddle' : 'Slack Huddle';
+    case 'in-person':
+      return 'In person';
     case 'manual':
     default:
       return 'Manual';

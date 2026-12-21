@@ -10,7 +10,10 @@ import {
 
 const api: OatmealBridge = {
   getState: () => ipcRenderer.invoke('oatmeal:get-state'),
-  startManualRecording: (title?: string) => ipcRenderer.invoke('oatmeal:start-manual', title),
+  startManualRecording: (title?: string, inPerson?: boolean) =>
+    ipcRenderer.invoke('oatmeal:start-manual', title, inPerson),
+  renameSpeaker: (id: string, speaker: string, name: string) =>
+    ipcRenderer.invoke('oatmeal:rename-speaker', id, speaker, name),
   stopRecording: () => ipcRenderer.invoke('oatmeal:stop-recording'),
   updateActiveTitle: (title: string) => ipcRenderer.invoke('oatmeal:update-active-title', title),
   renameRecording: (id: string, title: string) =>

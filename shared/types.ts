@@ -1,8 +1,10 @@
-export type MeetingSource = 'google-meet' | 'slack-huddle' | 'manual';
+/** 'in-person' is a meeting in one room, recorded with the mic alone. */
+export type MeetingSource = 'google-meet' | 'slack-huddle' | 'manual' | 'in-person';
 
 export type AudioTrackMode = 'all' | 'system' | 'mic';
 
-export type SpeakerRole = 'you' | 'them';
+/** People in a room are told apart by voice and numbered in the order they first speak. */
+export type SpeakerRole = 'you' | 'them' | `person-${number}`;
 
 export type TranscriptionProvider = 'local-rumble' | 'local-whisper' | 'sarvam';
 
@@ -59,6 +61,7 @@ export interface TranscriptionProgress {
   status:
     | 'downloading-model'
     | 'preparing'
+    | 'finding-speakers'
     | 'transcribing-mic'
     | 'transcribing-system'
     | 'merging'
@@ -99,11 +102,13 @@ export interface RecordingRecord {
   micDevice?: string;
   transcript?: TranscriptData;
   notes?: MeetingNotes;
+  /** Names given to the people in the room, by speaker. */
+  speakerNames?: Record<string, string>;
 }
 
 export interface DetectedMeeting {
   meetingKey: string;
-  source: Exclude<MeetingSource, 'manual'>;
+  source: Exclude<MeetingSource, 'manual' | 'in-person'>;
   title: string;
   meetingCode?: string;
   meetingUrl?: string;
@@ -128,7 +133,7 @@ export interface ActiveRecordingState {
 export interface CountdownAlertState {
   phase: 'countdown' | 'started';
   meetingKey: string;
-  source: Exclude<MeetingSource, 'manual'>;
+  source: Exclude<MeetingSource, 'manual' | 'in-person'>;
   title: string;
   meetingCode?: string;
   totalSec: number;
@@ -205,10 +210,11 @@ export interface AppStateSnapshot {
 
 export interface OatmealBridge {
   getState: () => Promise<AppStateSnapshot>;
-  startManualRecording: (title?: string) => Promise<ActiveRecordingState | null>;
+  startManualRecording: (title?: string, inPerson?: boolean) => Promise<ActiveRecordingState | null>;
   stopRecording: () => Promise<RecordingRecord | null>;
   updateActiveTitle: (title: string) => Promise<void>;
   renameRecording: (id: string, title: string) => Promise<RecordingRecord | null>;
+  renameSpeaker: (id: string, speaker: string, name: string) => Promise<RecordingRecord | null>;
   deleteRecording: (id: string) => Promise<boolean>;
   revealInFinder: (targetPath: string) => Promise<void>;
   openRecordingsFolder: () => Promise<void>;

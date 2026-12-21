@@ -566,8 +566,12 @@ final class DualStemRecorder: @unchecked Sendable {
     private var micLastAttempt = DispatchTime.now()
     private var systemLastAttempt = DispatchTime.now()
 
-    init(outDir: URL) {
+    /// A meeting in one room has no call to record, and the Mac's own sounds would only get in the way.
+    private let micOnly: Bool
+
+    init(outDir: URL, micOnly: Bool = false) {
         self.outDir = outDir
+        self.micOnly = micOnly
     }
 
     func start() -> Bool {
@@ -580,10 +584,10 @@ final class DualStemRecorder: @unchecked Sendable {
 
         startTime = Date()
         originNs = DispatchTime.now().uptimeNanoseconds
-        let (sysOk, micOk) = controlQueue.sync { (startSystemAudioCapture(), startMicrophoneCapture()) }
+        let (sysOk, micOk) = controlQueue.sync { (micOnly ? false : startSystemAudioCapture(), startMicrophoneCapture()) }
 
         if !micOk && !sysOk {
-            emitJSON(["type": "error", "message": "Could not start either Microphone or System Audio capture."])
+            emitJSON(["type": "error", "message": micOnly ? "Could not start the microphone. Check that Oatmeal may use it in System Settings." : "Could not start either Microphone or System Audio capture."])
             return false
         }
 
@@ -1544,8 +1548,8 @@ func mixAndGeneratePeaks(outDir: URL, fallbackDuration: Double, mixURL: URL? = n
     return MixResult(durationSec: durationSec, hasSystem: hasSystem, hasMic: hasMic, hasMixed: hasMixed)
 }
 
-func runRecord(outDirPath: String) {
-    let recorder = DualStemRecorder(outDir: URL(fileURLWithPath: outDirPath))
+func runRecord(outDirPath: String, micOnly: Bool) {
+    let recorder = DualStemRecorder(outDir: URL(fileURLWithPath: outDirPath), micOnly: micOnly)
     // A dead parent breaks stdout; without this the next level update kills us before the WAVs are finalized
     signal(SIGPIPE, SIG_IGN)
     signal(SIGTERM, SIG_IGN)
@@ -1588,7 +1592,7 @@ func runRecord(outDirPath: String) {
 
 let args = CommandLine.arguments
 if args.count < 2 {
-    logError("Usage: oatmeal-helper <watch|record --out-dir <path>|permissions [--request-mic] [--request-system]|mix --dir <path> [--out <file>]>")
+    logError("Usage: oatmeal-helper <watch|record --out-dir <path> [--mic-only]|permissions [--request-mic] [--request-system]|mix --dir <path> [--out <file>]>")
     exit(1)
 }
 
@@ -1601,7 +1605,7 @@ case "permissions":
     runPermissions(requestMic: reqMic, requestSystem: reqSys)
 case "record":
     if let idx = args.firstIndex(of: "--out-dir"), idx + 1 < args.count {
-        runRecord(outDirPath: args[idx + 1])
+        runRecord(outDirPath: args[idx + 1], micOnly: args.contains("--mic-only"))
     } else {
         logError("Missing --out-dir <path>")
         exit(1)

@@ -40,7 +40,7 @@ export class NativeRecorder extends EventEmitter {
     return [...this.warnings];
   }
 
-  public start(outDir: string): Promise<RecorderStartInfo> {
+  public start(outDir: string, micOnly = false): Promise<RecorderStartInfo> {
     if (this.proc) {
       return Promise.reject(new Error('Recorder is already running'));
     }
@@ -55,7 +55,7 @@ export class NativeRecorder extends EventEmitter {
       let settled = false;
       let started = false;
 
-      const child = spawn(this.helperBinaryPath, ['record', '--out-dir', outDir], {
+      const child = spawn(this.helperBinaryPath, ['record', '--out-dir', outDir, ...(micOnly ? ['--mic-only'] : [])], {
         stdio: ['pipe', 'pipe', 'pipe'],
       });
       this.proc = child;

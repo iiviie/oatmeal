@@ -27,6 +27,10 @@ const MODEL_URL =
 const MODEL_SIZE_MB = 574;
 const RUMBLE_MODEL_ID = 'cagataydev/rumble-2-flash-mlx-8bit';
 const RUMBLE_MODEL_BYTES = 726_000_000;
+// Tells up to eight people apart by voice. Pinned, so a changed upload can't change behaviour.
+const SPEAKER_MODEL_ID = 'mlx-community/Nemotron-3-Diarization';
+const SPEAKER_MODEL_REVISION = '59ed2dbfc1346dcea9d423c71306a3a2499c568f';
+const SPEAKER_MODEL_BYTES = 199_000_000;
 
 // Checksum from the official release: uv-aarch64-apple-darwin.tar.gz.sha256.
 // Keep in step with scripts/setup-rumble-env.sh.
@@ -112,6 +116,64 @@ export function cleanTranscriptText(raw: string): string {
   return trimmed;
 }
 
+/** Joins short neighbouring turns by the same speaker that are at most 1.2s apart. */
+function joinTurns(sorted: TranscriptSegment[]): TranscriptSegment[] {
+  const merged: TranscriptSegment[] = [];
+  for (const seg of sorted) {
+    const prev = merged[merged.length - 1];
+    if (
+      prev &&
+      prev.speaker === seg.speaker &&
+      seg.startSec - prev.endSec <= 1.2 &&
+      prev.text.length + seg.text.length < 420
+    ) {
+      prev.endSec = Math.max(prev.endSec, seg.endSec);
+      prev.text = `${prev.text} ${seg.text}`.replace(/\s+/g, ' ').trim();
+    } else {
+      merged.push({ ...seg });
+    }
+  }
+  return merged;
+}
+
+export interface SpeakerTurn {
+  speaker: SpeakerRole;
+  startSec: number;
+  endSec: number;
+}
+
+/** Gives each segment the person who spoke most of it, or the nearest one if nobody overlaps. */
+export function assignSpeakers(
+  segments: TranscriptSegment[],
+  turns: SpeakerTurn[]
+): TranscriptSegment[] {
+  return segments.map((seg) => {
+    const spoken = new Map<SpeakerRole, number>();
+    let nearest: SpeakerTurn | undefined;
+    let nearestGap = Infinity;
+    for (const turn of turns) {
+      const overlap = Math.min(seg.endSec, turn.endSec) - Math.max(seg.startSec, turn.startSec);
+      if (overlap > 0) spoken.set(turn.speaker, (spoken.get(turn.speaker) ?? 0) + overlap);
+      if (-overlap < nearestGap) {
+        nearestGap = -overlap;
+        nearest = turn;
+      }
+    }
+    const most = [...spoken].sort((x, y) => y[1] - x[1])[0]?.[0];
+    return { ...seg, speaker: most ?? nearest?.speaker ?? 'person-1' };
+  });
+}
+
+/** Everyone in a room shares one mic, so there is no second stem to compare against. */
+export function buildRoomTranscript(segments: TranscriptSegment[]): TranscriptSegment[] {
+  return joinTurns(
+    segments
+      .map((s) => ({ ...s, text: cleanTranscriptText(s.text) }))
+      .filter((s) => s.text.length > 0)
+      .sort((x, y) => x.startSec - y.startSec || x.endSec - y.endSec)
+  );
+}
+
 /**
  * Combines `mic` ("you") and `system` ("them") segments into a chronological transcript.
  * Also filters out speaker-to-mic bleed duplicates when the user is on laptop speakers
@@ -154,24 +216,7 @@ export function mergeDualStemTranscripts(
     (a, b) => a.startSec - b.startSec || a.endSec - b.endSec
   );
 
-  // Coalesce consecutive short turns from the same speaker separated by <= 1.2s
-  const merged: TranscriptSegment[] = [];
-  for (const seg of combined) {
-    const prev = merged[merged.length - 1];
-    if (
-      prev &&
-      prev.speaker === seg.speaker &&
-      seg.startSec - prev.endSec <= 1.2 &&
-      prev.text.length + seg.text.length < 420
-    ) {
-      prev.endSec = Math.max(prev.endSec, seg.endSec);
-      prev.text = `${prev.text} ${seg.text}`.replace(/\s+/g, ' ').trim();
-    } else {
-      merged.push({ ...seg });
-    }
-  }
-
-  return merged;
+  return joinTurns(combined);
 }
 
 // MARK: - Audio Silence Check & 16kHz Preparation
@@ -393,6 +438,35 @@ export async function convertTo16kMonoWav(
   );
 }
 
+function writeWav16kMono(filePath: string, pcm: Buffer): void {
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + pcm.length, 4);
+  header.write('WAVEfmt ', 8);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(16000, 24);
+  header.writeUInt32LE(32000, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(pcm.length, 40);
+  fs.writeFileSync(filePath, Buffer.concat([header, pcm]));
+}
+
+export function cutWav16kMono(wavPath: string, outPath: string, startSec: number, endSec: number): void {
+  const fd = fs.openSync(wavPath, 'r');
+  try {
+    const from = Math.max(0, Math.round(startSec * 16000)) * 2;
+    const pcm = Buffer.alloc(Math.max(0, Math.round(endSec * 16000) * 2 - from));
+    const n = fs.readSync(fd, pcm, 0, pcm.length, wavDataStart(fd) + from);
+    writeWav16kMono(outPath, pcm.subarray(0, n));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 export function splitWav16kMono(wavPath: string, outDir: string, chunkSec: number): string[] {
   const names: string[] = [];
   const fd = fs.openSync(wavPath, 'r');
@@ -403,21 +477,8 @@ export function splitWav16kMono(wavPath: string, outDir: string, chunkSec: numbe
       const n = fs.readSync(fd, buf, 0, buf.length, pos);
       if (n < 2) return names;
       pos += n;
-      const header = Buffer.alloc(44);
-      header.write('RIFF', 0);
-      header.writeUInt32LE(36 + n, 4);
-      header.write('WAVEfmt ', 8);
-      header.writeUInt32LE(16, 16);
-      header.writeUInt16LE(1, 20);
-      header.writeUInt16LE(1, 22);
-      header.writeUInt32LE(16000, 24);
-      header.writeUInt32LE(32000, 28);
-      header.writeUInt16LE(2, 32);
-      header.writeUInt16LE(16, 34);
-      header.write('data', 36);
-      header.writeUInt32LE(n, 40);
       const name = `chunk_${String(names.length).padStart(4, '0')}.wav`;
-      fs.writeFileSync(path.join(outDir, name), Buffer.concat([header, buf.subarray(0, n)]));
+      writeWav16kMono(path.join(outDir, name), buf.subarray(0, n));
       names.push(name);
     }
   } finally {
@@ -542,6 +603,37 @@ export async function postToSarvam(
     if (attempt >= maxAttempts) throw new Error(failure);
     await new Promise((r) => setTimeout(r, retryDelayMs * 2 ** (attempt - 1)));
   }
+}
+
+interface SarvamReply {
+  transcript?: string;
+  timestamps?: {
+    words?: string[];
+    start_time_seconds?: number[];
+    end_time_seconds?: number[];
+  };
+}
+
+/** Sarvam accepts at most 30s of audio per call. */
+async function sendToSarvam(
+  wavPath: string,
+  apiKey: string,
+  language: TranscriptionLanguage
+): Promise<SarvamReply> {
+  const form = new FormData();
+  form.append(
+    'file',
+    new Blob([fs.readFileSync(wavPath)], { type: 'audio/wav' }),
+    path.basename(wavPath)
+  );
+  form.append('model', 'saaras:v4');
+  form.append('mode', language === 'hinglish' ? 'codemix' : 'transcribe');
+  form.append(
+    'language_code',
+    language === 'en' ? 'en-IN' : language === 'hi' ? 'hi-IN' : 'unknown'
+  );
+  form.append('with_timestamps', 'true');
+  return (await postToSarvam(form, apiKey)) as SarvamReply;
 }
 
 /**
@@ -808,7 +900,7 @@ export class TranscriberService {
       'Setup',
       uv,
       // Wheels only: a source build would need Xcode's compiler, which a clean Mac lacks
-      ['pip', 'install', '--python', py, '--only-binary', ':all:', 'mlx-audio>=0.6.10', 'soundfile'],
+      ['pip', 'install', '--python', py, '--only-binary', ':all:', 'mlx-audio>=0.6.12', 'soundfile'],
       1800000,
       env
     );
@@ -819,25 +911,44 @@ export class TranscriberService {
   }
 
   private async downloadRumbleModel(): Promise<void> {
-    const blobs = path.join(this.getRumbleCacheDir(), 'blobs');
+    await this.downloadModel(
+      'Speech model download',
+      [RUMBLE_MODEL_ID],
+      this.getRumbleCacheDir(),
+      RUMBLE_MODEL_BYTES,
+      (progressPct, mb) =>
+        this.reportSetup({
+          stage: 'downloading-model',
+          progressPct,
+          detail: `Downloading the speech model (${mb}, one time)…`,
+        })
+    );
+  }
+
+  private async downloadModel(
+    label: string,
+    repoAndRevision: string[],
+    cacheDir: string,
+    totalBytes: number,
+    onProgress: (pct: number, mb: string) => void
+  ): Promise<void> {
     const report = () => {
-      const bytes = Math.min(dirSize(blobs), RUMBLE_MODEL_BYTES);
-      this.reportSetup({
-        stage: 'downloading-model',
-        progressPct: Math.min(99, Math.round((bytes / RUMBLE_MODEL_BYTES) * 100)),
-        detail: `Downloading the speech model (${Math.round(bytes / 1e6)} of ${RUMBLE_MODEL_BYTES / 1e6} MB, one time)…`,
-      });
+      const bytes = Math.min(dirSize(path.join(cacheDir, 'blobs')), totalBytes);
+      onProgress(
+        Math.min(99, Math.round((bytes / totalBytes) * 100)),
+        `${Math.round(bytes / 1e6)} of ${totalBytes / 1e6} MB`
+      );
     };
     report();
     const timer = setInterval(report, 1000);
     try {
       await runTool(
-        'Speech model download',
+        label,
         this.getRumblePythonPath(),
         [
           '-c',
-          'import sys; from huggingface_hub import snapshot_download; snapshot_download(sys.argv[1])',
-          RUMBLE_MODEL_ID,
+          'import sys; from huggingface_hub import snapshot_download; snapshot_download(sys.argv[1], revision=(sys.argv[2:] or [None])[0])',
+          ...repoAndRevision,
         ],
         2 * 3600000,
         // Plain HTTP writes into the cache as it goes, which is what the progress reads
@@ -846,6 +957,60 @@ export class TranscriberService {
     } finally {
       clearInterval(timer);
     }
+  }
+
+  private runtimeFindsSpeakers(): boolean {
+    if (!this.isRumbleVenvReady()) return false;
+    const lib = path.join(this.rumbleVenvDir, 'lib');
+    return fs
+      .readdirSync(lib)
+      .some((dir) =>
+        fs.existsSync(path.join(lib, dir, 'site-packages/mlx_audio/vad/models/nemotron_diarization'))
+      );
+  }
+
+  /** Installs whatever telling people apart needs, and returns the model's folder. */
+  private async ensureSpeakerModel(
+    onProgress: (detail: string, pct?: number) => void
+  ): Promise<string> {
+    const blocker = rumbleBlocker();
+    if (blocker) throw new Error('Telling people apart needs a Mac with Apple Silicon and macOS 14 or later.');
+    await this.setupPromise?.catch(() => undefined);
+
+    const cacheDir = path.join(
+      os.homedir(),
+      '.cache/huggingface/hub',
+      `models--${SPEAKER_MODEL_ID.replace('/', '--')}`
+    );
+    const folder = path.join(cacheDir, 'snapshots', SPEAKER_MODEL_REVISION);
+    const downloaded = () =>
+      ['config.json', 'model.safetensors'].every((f) => fs.existsSync(path.join(folder, f)));
+    try {
+      if (!this.runtimeFindsSpeakers()) {
+        const listener = (s: TranscriptionSetup) =>
+          onProgress(s.detail || 'Setting up speaker detection…', s.progressPct);
+        this.setupListeners.add(listener);
+        try {
+          await this.installRumbleRuntime();
+        } finally {
+          this.setupListeners.delete(listener);
+          this.lastSetup = { stage: 'idle' };
+        }
+      }
+      if (!downloaded()) {
+        await this.downloadModel(
+          'Speaker model download',
+          [SPEAKER_MODEL_ID, SPEAKER_MODEL_REVISION],
+          cacheDir,
+          SPEAKER_MODEL_BYTES,
+          (pct, mb) => onProgress(`Downloading speaker detection (${mb}, one time)…`, pct)
+        );
+      }
+    } catch (err) {
+      throw new Error(describeSetupError(err));
+    }
+    if (!downloaded()) throw new Error('The speaker model did not download completely. Try again.');
+    return folder;
   }
 
   public async ensureLocalModel(
@@ -989,6 +1154,13 @@ export class TranscriberService {
         if (!settings.sarvamApiKey.trim()) {
           throw new Error('Add your Sarvam AI API key in Settings, or switch to Rumble-2-Flash.');
         }
+      }
+
+      if (recording.source === 'in-person' && hasMic) {
+        return await this.transcribeRoom(recording, settings, ffmpegPath, workDir, emitProgress);
+      }
+
+      if (settings.transcriptionProvider === 'sarvam') {
         return await this.runSarvamDualStem(
           recording,
           settings,
@@ -1027,54 +1199,101 @@ export class TranscriberService {
     }
   }
 
-  // MARK: - Local Rumble-2-Flash (Apple Silicon MLX)
+  // MARK: - Meetings in one room
 
-  private async runLocalRumbleDualStem(
+  /** The mic holds everyone, so find who speaks when before reading the words. */
+  private async transcribeRoom(
     recording: RecordingRecord,
     settings: AppSettings,
     ffmpegPath: string | null,
     workDir: string,
-    hasMic: boolean,
-    hasSys: boolean,
     emitProgress: (progress: TranscriptionProgress) => void
   ): Promise<TranscriptData> {
-    const scriptPath = resolveRumbleScriptPath();
-    if (!fs.existsSync(scriptPath)) {
-      throw new Error(`Rumble-2-Flash runner script missing at ${scriptPath}`);
-    }
+    const recordingId = recording.id;
+    const provider = settings.transcriptionProvider;
+    const setupProgress = (detail?: string, progressPct?: number) =>
+      emitProgress({ recordingId, status: 'downloading-model', progressPct, detail });
 
-    await this.prepare((setup) => {
-      if (setup.stage !== 'installing-runtime' && setup.stage !== 'downloading-model') return;
-      emitProgress({
-        recordingId: recording.id,
-        status: 'downloading-model',
-        progressPct: setup.progressPct,
-        detail: setup.detail,
+    if (provider === 'local-rumble') {
+      await this.prepare((setup) => {
+        if (setup.stage !== 'installing-runtime' && setup.stage !== 'downloading-model') return;
+        setupProgress(setup.detail, setup.progressPct);
       });
-    });
-    const pyBin = this.getRumblePythonPath();
+    }
+    if (provider === 'local-whisper') requireWhisperCli();
+    const speakerModel = await this.ensureSpeakerModel(setupProgress);
 
-    const args = [scriptPath, '--language', settings.transcriptionLanguage, '--model', RUMBLE_MODEL_ID];
-    let mic16k: string | undefined;
-    let sys16k: string | undefined;
+    const mic16k = path.join(workDir, 'room_16k.wav');
+    await convertTo16kMonoWav(ffmpegPath, recording.files.mic!, mic16k);
+    const outJson = path.join(workDir, 'room_out.json');
+    const args = [
+      resolveRumbleScriptPath(),
+      '--language',
+      settings.transcriptionLanguage,
+      '--model',
+      RUMBLE_MODEL_ID,
+      '--mic',
+      mic16k,
+      '--speaker-model',
+      speakerModel,
+      '--out',
+      outJson,
+    ];
+    if (provider !== 'local-rumble') args.push('--speakers-only');
+    await this.runRumbleScript(args, recordingId, emitProgress);
+    const found = JSON.parse(fs.readFileSync(outJson, 'utf-8')) as {
+      micSegments?: TranscriptSegment[];
+      turns?: SpeakerTurn[];
+    };
 
-    if (hasMic && recording.files.mic) {
-      mic16k = path.join(workDir, 'mic_16k.wav');
-      await convertTo16kMonoWav(ffmpegPath, recording.files.mic, mic16k);
-      args.push('--mic', mic16k);
+    let segments = found.micSegments ?? [];
+    let modelLabel = 'Rumble-2-Flash (MLX)';
+    const reading = (progressPct?: number) =>
+      emitProgress({
+        recordingId,
+        status: 'transcribing-mic',
+        progressPct,
+        detail: 'Transcribing the room…',
+      });
+    if (provider === 'local-whisper') {
+      modelLabel = 'Whisper Large v3 Turbo (Local)';
+      reading();
+      const words = await this.whisperStem(settings, mic16k, workDir, 'room', 'person-1', recordingId, emitProgress);
+      segments = assignSpeakers(words, found.turns ?? []);
+    } else if (provider === 'sarvam') {
+      modelLabel = 'Sarvam Saaras v4 (Hinglish)';
+      const turns = found.turns ?? [];
+      for (const [i, turn] of turns.entries()) {
+        reading(Math.round((i / turns.length) * 100));
+        const file = path.join(workDir, 'turn.wav');
+        cutWav16kMono(mic16k, file, turn.startSec, turn.endSec);
+        if (!hasAudibleEnergy(file)) continue;
+        const data = await sendToSarvam(file, settings.sarvamApiKey.trim(), settings.transcriptionLanguage);
+        const text = cleanTranscriptText(data.transcript || '');
+        if (text) segments.push({ id: crypto.randomUUID(), ...turn, text });
+      }
     }
 
-    if (hasSys && recording.files.system) {
-      sys16k = path.join(workDir, 'sys_16k.wav');
-      await convertTo16kMonoWav(ffmpegPath, recording.files.system, sys16k);
-      args.push('--system', sys16k);
-    }
+    emitProgress({ recordingId, status: 'merging', detail: 'Finishing the transcript…' });
+    return {
+      segments: buildRoomTranscript(segments),
+      provider,
+      language: settings.transcriptionLanguage,
+      modelLabel,
+      createdAt: Date.now(),
+    };
+  }
 
-    const outJson = path.join(workDir, 'rumble_out.json');
-    args.push('--out', outJson);
+  // MARK: - Local Rumble-2-Flash (Apple Silicon MLX)
 
+  private async runRumbleScript(
+    args: string[],
+    recordingId: string,
+    emitProgress: (progress: TranscriptionProgress) => void
+  ): Promise<void> {
+    const room = args.includes('--speaker-model');
     await new Promise<void>((resolve, reject) => {
-      const child = spawn(pyBin, args, {
+      const child = spawn(this.getRumblePythonPath(), args, {
         stdio: ['ignore', 'pipe', 'pipe'],
         env: {
           ...process.env,
@@ -1120,21 +1339,32 @@ export class TranscriberService {
                 ? 'transcribing-mic'
                 : ev.stage === 'transcribing-system'
                   ? 'transcribing-system'
-                  : 'preparing';
+                  : ev.stage === 'finding-speakers'
+                    ? 'finding-speakers'
+                    : 'preparing';
             emitProgress({
-              recordingId: recording.id,
+              recordingId,
               status,
               detail: ev.detail || 'Running Rumble-2-Flash…',
             });
           } else if (ev.type === 'progress') {
             emitProgress({
-              recordingId: recording.id,
-              status: ev.speaker === 'them' ? 'transcribing-system' : 'transcribing-mic',
+              recordingId,
+              status:
+                ev.speaker === 'them'
+                  ? 'transcribing-system'
+                  : ev.speaker === 'room'
+                    ? 'finding-speakers'
+                    : 'transcribing-mic',
               progressPct: ev.pct,
               detail:
                 ev.speaker === 'them'
-                  ? `Transcribing meeting audio (Them)…`
-                  : `Transcribing your voice (You)…`,
+                  ? 'Transcribing meeting audio (Them)…'
+                  : ev.speaker === 'room'
+                    ? 'Working out who is speaking…'
+                    : room
+                      ? 'Transcribing the room…'
+                      : 'Transcribing your voice (You)…',
             });
           }
         } catch {
@@ -1157,6 +1387,52 @@ export class TranscriberService {
         else reject(new Error(`Rumble-2-Flash exited (${code}): ${stderrBuf.slice(-260)}`));
       });
     });
+  }
+
+  private async runLocalRumbleDualStem(
+    recording: RecordingRecord,
+    settings: AppSettings,
+    ffmpegPath: string | null,
+    workDir: string,
+    hasMic: boolean,
+    hasSys: boolean,
+    emitProgress: (progress: TranscriptionProgress) => void
+  ): Promise<TranscriptData> {
+    const scriptPath = resolveRumbleScriptPath();
+    if (!fs.existsSync(scriptPath)) {
+      throw new Error(`Rumble-2-Flash runner script missing at ${scriptPath}`);
+    }
+
+    await this.prepare((setup) => {
+      if (setup.stage !== 'installing-runtime' && setup.stage !== 'downloading-model') return;
+      emitProgress({
+        recordingId: recording.id,
+        status: 'downloading-model',
+        progressPct: setup.progressPct,
+        detail: setup.detail,
+      });
+    });
+
+    const args = [scriptPath, '--language', settings.transcriptionLanguage, '--model', RUMBLE_MODEL_ID];
+    let mic16k: string | undefined;
+    let sys16k: string | undefined;
+
+    if (hasMic && recording.files.mic) {
+      mic16k = path.join(workDir, 'mic_16k.wav');
+      await convertTo16kMonoWav(ffmpegPath, recording.files.mic, mic16k);
+      args.push('--mic', mic16k);
+    }
+
+    if (hasSys && recording.files.system) {
+      sys16k = path.join(workDir, 'sys_16k.wav');
+      await convertTo16kMonoWav(ffmpegPath, recording.files.system, sys16k);
+      args.push('--system', sys16k);
+    }
+
+    const outJson = path.join(workDir, 'rumble_out.json');
+    args.push('--out', outJson);
+
+    await this.runRumbleScript(args, recording.id, emitProgress);
 
     if (!fs.existsSync(outJson)) {
       throw new Error('Rumble-2-Flash completed without writing output JSON.');
@@ -1199,11 +1475,63 @@ export class TranscriberService {
     hasSys: boolean,
     emitProgress: (progress: TranscriptionProgress) => void
   ): Promise<TranscriptData> {
+    requireWhisperCli();
+    let micSegments: TranscriptSegment[] = [];
+    let sysSegments: TranscriptSegment[] = [];
+
+    if (hasMic && recording.files.mic) {
+      emitProgress({
+        recordingId: recording.id,
+        status: 'transcribing-mic',
+        detail: 'Transcribing your voice (You)…',
+      });
+      const mic16k = path.join(workDir, 'mic_16k.wav');
+      await convertTo16kMonoWav(ffmpegPath, recording.files.mic, mic16k);
+      micSegments = await this.whisperStem(settings, mic16k, workDir, 'mic', 'you', recording.id, emitProgress);
+    }
+
+    if (hasSys && recording.files.system) {
+      emitProgress({
+        recordingId: recording.id,
+        status: 'transcribing-system',
+        detail: 'Transcribing meeting audio (Them)…',
+      });
+      const sys16k = path.join(workDir, 'sys_16k.wav');
+      await convertTo16kMonoWav(ffmpegPath, recording.files.system, sys16k);
+      sysSegments = await this.whisperStem(settings, sys16k, workDir, 'sys', 'them', recording.id, emitProgress);
+    }
+
+    emitProgress({
+      recordingId: recording.id,
+      status: 'merging',
+      detail: 'Aligning speakers (You & Them)…',
+    });
+
+    const merged = mergeDualStemTranscripts(micSegments, sysSegments);
+
+    return {
+      segments: merged,
+      provider: 'local-whisper',
+      language: settings.transcriptionLanguage,
+      modelLabel: 'Whisper Large v3 Turbo (Local)',
+      createdAt: Date.now(),
+    };
+  }
+
+  private async whisperStem(
+    settings: AppSettings,
+    wav16k: string,
+    workDir: string,
+    name: string,
+    speaker: SpeakerRole,
+    recordingId: string,
+    emitProgress: (progress: TranscriptionProgress) => void
+  ): Promise<TranscriptSegment[]> {
     const whisperCli = requireWhisperCli();
 
     const modelPath = await this.ensureLocalModel((pct, detail) => {
       emitProgress({
-        recordingId: recording.id,
+        recordingId,
         status: 'downloading-model',
         progressPct: pct,
         detail,
@@ -1224,50 +1552,9 @@ export class TranscriberService {
           ? 'यह एक हिंदी और अंग्रेजी मीटिंग की बातचीत है।'
           : 'This is a clear work meeting conversation.';
 
-    let micSegments: TranscriptSegment[] = [];
-    let sysSegments: TranscriptSegment[] = [];
-
-    if (hasMic && recording.files.mic) {
-      emitProgress({
-        recordingId: recording.id,
-        status: 'transcribing-mic',
-        detail: 'Transcribing your voice (You)…',
-      });
-      const mic16k = path.join(workDir, 'mic_16k.wav');
-      await convertTo16kMonoWav(ffmpegPath, recording.files.mic, mic16k);
-      const outPrefix = path.join(workDir, 'mic_out');
-      await this.execWhisper(whisperCli, modelPath, mic16k, outPrefix, langFlag, promptText);
-      micSegments = filterSilentSegments(mic16k, parseWhisperJson(`${outPrefix}.json`, 'you'));
-    }
-
-    if (hasSys && recording.files.system) {
-      emitProgress({
-        recordingId: recording.id,
-        status: 'transcribing-system',
-        detail: 'Transcribing meeting audio (Them)…',
-      });
-      const sys16k = path.join(workDir, 'sys_16k.wav');
-      await convertTo16kMonoWav(ffmpegPath, recording.files.system, sys16k);
-      const outPrefix = path.join(workDir, 'sys_out');
-      await this.execWhisper(whisperCli, modelPath, sys16k, outPrefix, langFlag, promptText);
-      sysSegments = filterSilentSegments(sys16k, parseWhisperJson(`${outPrefix}.json`, 'them'));
-    }
-
-    emitProgress({
-      recordingId: recording.id,
-      status: 'merging',
-      detail: 'Aligning speakers (You & Them)…',
-    });
-
-    const merged = mergeDualStemTranscripts(micSegments, sysSegments);
-
-    return {
-      segments: merged,
-      provider: 'local-whisper',
-      language: settings.transcriptionLanguage,
-      modelLabel: 'Whisper Large v3 Turbo (Local)',
-      createdAt: Date.now(),
-    };
+    const outPrefix = path.join(workDir, `${name}_out`);
+    await this.execWhisper(whisperCli, modelPath, wav16k, outPrefix, langFlag, promptText);
+    return filterSilentSegments(wav16k, parseWhisperJson(`${outPrefix}.json`, speaker));
   }
 
   private async execWhisper(
@@ -1399,31 +1686,13 @@ export class TranscriberService {
     const files = splitWav16kMono(full, chunkDir, chunkSec);
 
     const segments: TranscriptSegment[] = [];
-    const mode = language === 'hinglish' ? 'codemix' : 'transcribe';
-    const langCode = language === 'en' ? 'en-IN' : language === 'hi' ? 'hi-IN' : 'unknown';
-
     for (let i = 0; i < files.length; i++) {
       onProgress(Math.round((i / files.length) * 100));
       const chunkPath = path.join(chunkDir, files[i]);
       if (!hasAudibleEnergy(chunkPath)) continue;
 
       const offsetSec = i * chunkSec;
-      const bytes = fs.readFileSync(chunkPath);
-      const form = new FormData();
-      form.append('file', new Blob([bytes], { type: 'audio/wav' }), files[i]);
-      form.append('model', 'saaras:v4');
-      form.append('mode', mode);
-      form.append('language_code', langCode);
-      form.append('with_timestamps', 'true');
-
-      const data = (await postToSarvam(form, apiKey)) as {
-        transcript?: string;
-        timestamps?: {
-          words?: string[];
-          start_time_seconds?: number[];
-          end_time_seconds?: number[];
-        };
-      };
+      const data = await sendToSarvam(chunkPath, apiKey, language);
 
       const text = cleanTranscriptText(data.transcript || '');
       if (!text) continue;

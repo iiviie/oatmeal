@@ -308,9 +308,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
         ? localModel.rumbleVenvReady && localModel.rumbleModelCached
         : localModel.modelDownloaded));
   const setupStage = transcriptionSetup?.stage;
-  // Setup installs Rumble only; Whisper fetches its model on the first transcription
   const settingUp =
-    engine === 'local-rumble' &&
     !engineReady &&
     !engineBlocked &&
     (preparing || setupStage === 'installing-runtime' || setupStage === 'downloading-model');
@@ -321,9 +319,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
   const setupError =
     settingUp || engineReady || engineBlocked
       ? null
-      : engine !== 'local-rumble'
-        ? null
-        : ((setupStage === 'error' ? transcriptionSetup?.error : null) ?? prepareError);
+      : ((setupStage === 'error' ? transcriptionSetup?.error : null) ?? prepareError);
   const engineNeedsGB =
     engine === 'local-rumble'
       ? localModel.rumbleVenvReady
@@ -666,8 +662,6 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                       {engine === 'local-whisper' ? 'Not installed' : 'Not available on this Mac'}
                       {engine === 'local-whisper' && checkAgainButton}
                     </span>
-                  ) : engine === 'local-whisper' ? (
-                    <span className="setup-state">Downloads on first use</span>
                   ) : (
                     <button type="button" className="perm-allow-btn" onClick={() => void prepare()}>
                       {setupError ? 'Try again' : 'Download'}

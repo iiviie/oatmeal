@@ -1,11 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { SlidersHorizontal } from 'lucide-react';
+import { FileText, SlidersHorizontal } from 'lucide-react';
 import { ActiveRecordingState, RecordingRecord, WatcherStatus } from '@shared/types';
 import {
   formatClock,
   formatDurationShort,
   formatSidebarTime,
-  getSourceLabel,
   groupRecordingsByDate,
 } from '../utils/format';
 import { SourceIcon } from './SourceIcon';
@@ -28,11 +27,12 @@ const RecordingRow = React.memo<{
       </div>
       <div className="meeting-row-meta">
         <SourceIcon source={rec.source} size={12} />
-        <span>{getSourceLabel(rec.source, true)}</span>
-        <span className="meta-sep">·</span>
         <span className="tabular">{formatSidebarTime(rec.startedAt)}</span>
         <span className="meta-sep">·</span>
         <span className="tabular">{formatDurationShort(rec.durationSec)}</span>
+        {rec.notes?.markdown?.trim() && (
+          <FileText size={12} strokeWidth={1.75} className="row-notes-mark" aria-label="Has notes" />
+        )}
       </div>
     </button>
   ),
@@ -43,6 +43,7 @@ const RecordingRow = React.memo<{
     a.rec.source === b.rec.source &&
     a.rec.startedAt === b.rec.startedAt &&
     a.rec.durationSec === b.rec.durationSec &&
+    Boolean(a.rec.notes?.markdown?.trim()) === Boolean(b.rec.notes?.markdown?.trim()) &&
     a.selected === b.selected &&
     a.dayKey === b.dayKey &&
     a.onSelect === b.onSelect
@@ -93,15 +94,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const statusMeta = (() => {
     if (watcher.state === 'recording') {
-      return { dot: 'crimson', label: 'Recording audio…', cls: 'recording' };
+      return { dot: 'crimson', label: 'Recording', cls: 'recording' };
     }
     if (watcher.state === 'needs-permission') {
-      return { dot: 'amber', label: 'Permissions needed', cls: 'attention' };
+      return { dot: 'amber', label: 'Needs permission', cls: 'attention' };
     }
     if (watcher.state === 'paused') {
-      return { dot: 'muted', label: 'Auto-detect paused', cls: '' };
+      return { dot: 'muted', label: 'Detection off', cls: '' };
     }
-    return { dot: 'sage', label: 'Listening for Meet & Huddles', cls: '' };
+    return { dot: 'sage', label: 'Listening for calls', cls: '' };
   })();
 
   return (
@@ -174,10 +175,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   </div>
                   <div className="meeting-row-meta">
                     <SourceIcon source={activeRecording.source} size={12} />
-                    <span>{getSourceLabel(activeRecording.source, true)}</span>
-                    <span className="meta-sep">·</span>
                     <span className="live-meta tabular">
-                      Recording · {formatClock(activeRecording.elapsedSec)}
+                      {formatClock(activeRecording.elapsedSec)}
                     </span>
                   </div>
                 </button>
@@ -202,10 +201,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     </div>
                     <div className="meeting-row-meta">
                       <SourceIcon source={activeRecording.source} size={12} />
-                      <span>{getSourceLabel(activeRecording.source, true)}</span>
-                      <span className="meta-sep">·</span>
                       <span className="live-meta tabular">
-                        Recording · {formatClock(activeRecording.elapsedSec)}
+                        {formatClock(activeRecording.elapsedSec)}
                       </span>
                     </div>
                   </button>
@@ -239,7 +236,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             e.currentTarget.blur();
             onToggleSettings();
           }}
-          title="Detection & Permissions (⌘,)"
+          title="Settings (⌘,)"
         >
           <span className="watcher-left">
             <span className={`status-dot ${statusMeta.dot}`} />

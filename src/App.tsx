@@ -13,8 +13,8 @@ import { TranscriptPanel } from './components/TranscriptPanel';
 import {
   filterRecordings,
   formatClock,
-  formatDateRange,
-  formatDurationLong,
+  formatDayTime,
+  formatDurationShort,
   getSourceLabel,
   reconcileSelection,
 } from './utils/format';
@@ -413,10 +413,10 @@ export const App: React.FC = () => {
                     'Could not open Finder.'
                   );
                 }}
-                title="Reveal audio stems in Finder (⌘⇧F)"
+                title="Show in Finder (⌘⇧F)"
+                aria-label="Show in Finder"
               >
-                <FolderOpen size={14} strokeWidth={1.75} />
-                <span>Finder</span>
+                <FolderOpen size={15} strokeWidth={1.75} />
               </button>
 
               <button
@@ -429,7 +429,7 @@ export const App: React.FC = () => {
                 title="Delete recording (⌘⌫)"
                 aria-label="Delete recording"
               >
-                <Trash2 size={14} strokeWidth={1.75} />
+                <Trash2 size={15} strokeWidth={1.75} />
               </button>
             </>
           )}
@@ -439,8 +439,8 @@ export const App: React.FC = () => {
           <>
             <div className="popover-backdrop" onClick={() => setConfirmDeleteOpen(false)} />
             <div className="delete-popover" role="dialog" aria-modal="true" aria-label="Confirm delete">
-              <div className="delete-popover-title">Delete this recording?</div>
-              <div className="delete-popover-sub">Audio stems will be moved to Trash.</div>
+              <div className="delete-popover-title">Delete this meeting?</div>
+              <div className="delete-popover-sub">It moves to the Trash.</div>
               <div className="delete-popover-actions">
                 <button
                   type="button"
@@ -475,15 +475,15 @@ export const App: React.FC = () => {
           <div className="inline-perm-banner">
             <span>
               {state.permissions.microphone === 'denied'
-                ? 'Microphone access is disabled.'
-                : 'System audio capture needs permission to record remote callers.'}
+                ? 'Microphone is off, so your voice is not recorded.'
+                : 'System audio is off, so only you are recorded.'}
             </span>
             <button
               type="button"
               className="inline-perm-link"
               onClick={() => setSettingsOpen(true)}
             >
-              Grant access →
+              Fix
             </button>
           </div>
         )}
@@ -518,20 +518,10 @@ export const App: React.FC = () => {
             onDone={handleFinishSetup}
           />
         ) : selectedRecording ? (
+          <>
           <div className="detail-scroll">
             <div className="detail-column">
               <header className="detail-header">
-                <div className="detail-eyebrow">
-                  <span className="source-pill">
-                    <SourceIcon source={selectedRecording.source} size={12} />
-                    <span>{getSourceLabel(selectedRecording.source)}</span>
-                  </span>
-                  <span className="detail-meta-text tabular">
-                    {formatDateRange(selectedRecording.startedAt, selectedRecording.endedAt)} ·{' '}
-                    {formatDurationLong(selectedRecording.durationSec)}
-                  </span>
-                </div>
-
                 <input
                   ref={titleInputRef}
                   type="text"
@@ -551,18 +541,16 @@ export const App: React.FC = () => {
                     }
                   }}
                 />
-              </header>
 
-              <ErrorBoundary
-                resetKey={selectedRecording.id}
-                message="This recording's audio player could not be shown."
-              >
-                <AudioPlayerCard
-                  recording={selectedRecording}
-                  seekCommand={seekCommand}
-                  onTimeChange={setPlaybackTimeSec}
-                />
-              </ErrorBoundary>
+                <div className="detail-meta tabular">
+                  <SourceIcon source={selectedRecording.source} size={13} />
+                  <span>{getSourceLabel(selectedRecording.source)}</span>
+                  <span className="meta-sep">·</span>
+                  <span>{formatDayTime(selectedRecording.startedAt)}</span>
+                  <span className="meta-sep">·</span>
+                  <span>{formatDurationShort(selectedRecording.durationSec)}</span>
+                </div>
+              </header>
 
               {(() => {
                 const progress = state.activeTranscriptions[selectedRecording.id];
@@ -608,7 +596,6 @@ export const App: React.FC = () => {
                           }}
                         >
                           <span>Notes</span>
-                          {hasNotes && <span className="tab-dot" />}
                         </button>
                         <button
                           type="button"
@@ -622,7 +609,6 @@ export const App: React.FC = () => {
                           }}
                         >
                           <span>Transcript</span>
-                          {segCount > 0 && <span className="tab-count tabular">{segCount}</span>}
                         </button>
                       </div>
 
@@ -637,14 +623,14 @@ export const App: React.FC = () => {
                                   e.currentTarget.blur();
                                   void attempt(handleCopyActive(), 'Could not copy.');
                                 }}
-                                title="Copy Markdown notes"
+                                title="Copy notes"
+                                aria-label={copiedContent ? 'Copied' : 'Copy notes'}
                               >
                                 {copiedContent ? (
                                   <Check size={13} strokeWidth={2} />
                                 ) : (
                                   <Copy size={13} strokeWidth={1.75} />
                                 )}
-                                <span>{copiedContent ? 'Copied' : 'Copy'}</span>
                               </button>
                             )}
                             {!editingNotes &&
@@ -661,12 +647,12 @@ export const App: React.FC = () => {
                                     'Could not generate notes.'
                                   );
                                 }}
-                                title="Generate meeting notes using your configured agent"
+                                title={hasNotes ? 'Write notes again' : 'Generate notes'}
+                                aria-label={hasNotes ? 'Write notes again' : 'Generate notes'}
                               >
                                 {hasNotes ? (
                                   <>
                                     <RefreshCw size={12.5} strokeWidth={1.8} />
-                                    <span>Regenerate</span>
                                   </>
                                 ) : (
                                   <>
@@ -684,20 +670,15 @@ export const App: React.FC = () => {
                                   e.currentTarget.blur();
                                   setEditingNotes(true);
                                 }}
-                                title="Edit meeting notes"
+                                title={hasNotes ? 'Edit notes' : 'Write notes'}
+                                aria-label={hasNotes ? 'Edit notes' : 'Write notes'}
                               >
                                 <Pencil size={12} strokeWidth={1.8} />
-                                <span>{hasNotes ? 'Edit' : 'Write'}</span>
                               </button>
                             )}
                           </>
                         ) : (
                           <>
-                            {selectedRecording.transcript && (
-                              <span className="transcript-model-tag">
-                                {selectedRecording.transcript.modelLabel}
-                              </span>
-                            )}
                             {segCount > 0 && (
                               <button
                                 type="button"
@@ -706,14 +687,14 @@ export const App: React.FC = () => {
                                   e.currentTarget.blur();
                                   void attempt(handleCopyActive(), 'Could not copy.');
                                 }}
-                                title="Copy full transcript"
+                                title="Copy transcript"
+                                aria-label={copiedContent ? 'Copied' : 'Copy transcript'}
                               >
                                 {copiedContent ? (
                                   <Check size={13} strokeWidth={2} />
                                 ) : (
                                   <Copy size={13} strokeWidth={1.75} />
                                 )}
-                                <span>{copiedContent ? 'Copied' : 'Copy'}</span>
                               </button>
                             )}
                             {!isBusy && (
@@ -727,12 +708,16 @@ export const App: React.FC = () => {
                                     'Could not transcribe this recording.'
                                   );
                                 }}
-                                title="Transcribe audio with speaker attribution (You / Them)"
+                                title={
+                                  selectedRecording.transcript
+                                    ? `Transcribe again (last used ${selectedRecording.transcript.modelLabel})`
+                                    : 'Transcribe'
+                                }
+                                aria-label={selectedRecording.transcript ? 'Transcribe again' : 'Transcribe'}
                               >
                                 {selectedRecording.transcript ? (
                                   <>
                                     <RefreshCw size={12.5} strokeWidth={1.8} />
-                                    <span>Re-transcribe</span>
                                   </>
                                 ) : (
                                   <>
@@ -801,6 +786,18 @@ export const App: React.FC = () => {
               })()}
             </div>
           </div>
+
+            <ErrorBoundary
+              resetKey={selectedRecording.id}
+              message="This recording's audio player could not be shown."
+            >
+              <AudioPlayerCard
+                recording={selectedRecording}
+                seekCommand={seekCommand}
+                onTimeChange={setPlaybackTimeSec}
+              />
+            </ErrorBoundary>
+          </>
         ) : (
           <div className="empty-stage">
             <div className="empty-card">
@@ -809,16 +806,15 @@ export const App: React.FC = () => {
               </div>
               <h1 className="empty-title">
                 {state.settings.watcherEnabled
-                  ? 'Ready when your next call starts'
+                  ? 'Ready for your next call'
                   : 'No recordings yet'}
               </h1>
               <p className="empty-body">
                 {!state.settings.watcherEnabled
-                  ? 'Start a recording yourself, or turn on call detection in Settings.'
+                  ? 'Call detection is off. You can still record yourself.'
                   : state.settings.autoRecordCountdown
-                    ? `Oatmeal notices Google Meet calls and Slack Huddles, gives you a ${Math.max(3, state.settings.countdownSeconds || 5)}-second heads-up, then records.`
-                    : 'Oatmeal notices Google Meet calls and Slack Huddles. You can also start a recording yourself.'}{' '}
-                Recordings are saved on this Mac and appear in the sidebar.
+                    ? 'Google Meet and Slack calls record themselves.'
+                    : 'Google Meet and Slack calls are noticed automatically.'}
               </p>
               <button
                 type="button"
@@ -828,25 +824,15 @@ export const App: React.FC = () => {
                   void handleToggleRecord();
                 }}
               >
-                <span>Start manual recording</span>
+                <span>Record now</span>
                 <span className="keycap">⌘R</span>
               </button>
-              <div className="empty-trust">
-                <span
-                  className={`status-dot ${state.settings.watcherEnabled ? 'sage' : 'muted'}`}
-                />
-                <span>
-                  {state.settings.watcherEnabled
-                    ? 'Auto-detection active for Meet & Slack Huddles'
-                    : 'Auto-detection is paused'}
-                </span>
-              </div>
               <button
                 type="button"
                 className="empty-setup-link"
                 onClick={() => setSetupReopened(true)}
               >
-                Check permissions and setup
+                Setup
               </button>
             </div>
           </div>

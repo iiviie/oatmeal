@@ -17,35 +17,41 @@ interface TranscriptPanelProps {
 interface TranscriptTurnProps {
   seg: TranscriptSegment;
   isActive: boolean;
+  startsTurn: boolean;
   onSeekTo: (sec: number) => void;
 }
 
 // Memoized: playback ticks re-render the panel, and long meetings have thousands of turns.
-const TranscriptTurn = memo(function TranscriptTurn({ seg, isActive, onSeekTo }: TranscriptTurnProps) {
+const TranscriptTurn = memo(function TranscriptTurn({
+  seg,
+  isActive,
+  startsTurn,
+  onSeekTo,
+}: TranscriptTurnProps) {
   return (
     <div
-      className={`transcript-turn ${isActive ? 'active' : ''}`}
+      className={`transcript-turn ${seg.speaker} ${startsTurn ? 'starts' : ''} ${isActive ? 'active' : ''}`}
       data-segment-id={seg.id}
       aria-current={isActive ? 'true' : undefined}
     >
-      <div className="transcript-turn-meta">
-        <span className={`speaker-label ${seg.speaker === 'them' ? 'them' : 'you'}`}>
+      <button
+        type="button"
+        className="turn-timestamp tabular"
+        onClick={(e) => {
+          e.currentTarget.blur();
+          onSeekTo(seg.startSec);
+        }}
+        title={`Jump to ${formatClock(seg.startSec)}`}
+        aria-label={`Jump to ${formatClock(seg.startSec)}`}
+      >
+        {formatClock(seg.startSec)}
+      </button>
+      <div className="transcript-turn-body">
+        <span className={startsTurn ? `speaker-label ${seg.speaker}` : 'sr-only'}>
           {seg.speaker === 'you' ? 'You' : 'Them'}
         </span>
-        <button
-          type="button"
-          className="turn-timestamp tabular"
-          onClick={(e) => {
-            e.currentTarget.blur();
-            onSeekTo(seg.startSec);
-          }}
-          title={`Jump to ${formatClock(seg.startSec)}`}
-          aria-label={`Jump to ${formatClock(seg.startSec)}`}
-        >
-          {formatClock(seg.startSec)}
-        </button>
+        <p className="transcript-turn-text">{seg.text}</p>
       </div>
-      <p className="transcript-turn-text">{seg.text}</p>
     </div>
   );
 });
@@ -207,7 +213,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
           )}
           {isFirstTimeStep && (
             <p className="future-sub" style={{ margin: 0 }}>
-              This happens once and can take a few minutes. Your recording is already saved.
+              This happens once. Your recording is already saved.
             </p>
           )}
         </div>
@@ -225,7 +231,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
               Try again
             </button>
             <button type="button" className="subtle-chip-btn" onClick={onOpenSettings}>
-              Transcription settings
+              Settings
             </button>
           </div>
         </div>
@@ -233,13 +239,19 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
 
       {!isBusy && transcript && transcript.segments.length > 0 && (
         <div className="transcript-list" ref={listRef}>
-          {transcript.segments.map((seg) => {
+          {transcript.segments.map((seg, i) => {
             const isActive =
               currentTimeSec > 0.05 &&
               currentTimeSec >= seg.startSec &&
               currentTimeSec <= seg.endSec + 0.35;
             return (
-              <TranscriptTurn key={seg.id} seg={seg} isActive={isActive} onSeekTo={seekTo} />
+              <TranscriptTurn
+                key={seg.id}
+                seg={seg}
+                isActive={isActive}
+                startsTurn={transcript.segments[i - 1]?.speaker !== seg.speaker}
+                onSeekTo={seekTo}
+              />
             );
           })}
         </div>
@@ -247,9 +259,9 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
 
       {!isBusy && transcript && transcript.segments.length === 0 && (
         <div className="transcript-empty-card">
-          <div className="future-title">No speech detected in this recording</div>
+          <div className="future-title">No speech found</div>
           <p className="future-sub">
-            If your mic or system audio was silent, check permissions in Settings and re-transcribe.
+            If someone was talking, check permissions in Settings.
           </p>
         </div>
       )}
@@ -258,8 +270,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
         <div className="transcript-empty-card">
           <div className="future-title">No transcript yet</div>
           <p className="future-sub">
-            Separates your mic (<strong>You</strong>) from meeting audio (<strong>Them</strong>)
-            locally on Apple Silicon. Click <strong>Transcribe</strong> to run now.
+            Press <strong>Transcribe</strong> to turn this into text.
             {setup?.stage === 'idle' && ' The first time also downloads what it needs.'}
           </p>
         </div>

@@ -156,17 +156,6 @@ export const LiveRecordingView: React.FC<LiveRecordingViewProps> = ({
     <div className="detail-scroll">
       <div className="detail-column">
         <div className="detail-header">
-          <div className="detail-eyebrow">
-            <span className="source-pill">
-              <SourceIcon source={recording.source} size={12} />
-              <span>{getSourceLabel(recording.source)}</span>
-            </span>
-            <span className="detail-meta-text tabular">
-              Started {formatTimeOfDay(recording.startedAt)}
-              {recording.meetingCode ? ` · ${recording.meetingCode}` : ''}
-            </span>
-          </div>
-
           <input
             type="text"
             className="title-input"
@@ -198,13 +187,20 @@ export const LiveRecordingView: React.FC<LiveRecordingViewProps> = ({
               }
             }}
           />
+
+          <div className="detail-meta tabular">
+            <SourceIcon source={recording.source} size={13} />
+            <span>{getSourceLabel(recording.source)}</span>
+            <span className="meta-sep">·</span>
+            <span>Started {formatTimeOfDay(recording.startedAt)}</span>
+          </div>
         </div>
 
         <div className="live-card">
           <div className="live-card-head">
             <span className="live-status-pill">
               <span className="record-dot pulsing" />
-              <span>Recording in progress</span>
+              <span>Recording</span>
             </span>
             <span className="live-timer tabular">{formatClock(elapsed)}</span>
           </div>
@@ -215,27 +211,21 @@ export const LiveRecordingView: React.FC<LiveRecordingViewProps> = ({
               <div className="meter-track">
                 <div ref={micBarRef} className="meter-fill you" />
               </div>
-              <span className={`meter-status ${recording.micActive ? '' : 'warn'}`}>
-                {recording.micActive ? 'Mic active' : 'No mic'}
-              </span>
+              {!recording.micActive && <span className="meter-status warn">No mic</span>}
             </div>
 
-            <div className="meter-row" title="System / call audio tap">
-              <span className="meter-label call">Call</span>
+            <div className="meter-row" title="Call audio">
+              <span className="meter-label call">Them</span>
               <div className="meter-track">
                 <div ref={sysBarRef} className="meter-fill call" />
               </div>
-              <span className={`meter-status ${recording.systemActive ? '' : 'warn'}`}>
-                {recording.systemActive ? 'System tap' : 'No access'}
-              </span>
+              {!recording.systemActive && <span className="meter-status warn">No access</span>}
             </div>
           </div>
 
           <div className="live-actions">
             <span className="live-hint">
-              {recording.autoTriggered
-                ? 'Stops automatically when the meeting ends.'
-                : 'Pure System and Mic stems are saving locally.'}
+              {recording.autoTriggered ? 'Stops when the call ends' : ''}
             </span>
             <button
               type="button"
@@ -247,7 +237,7 @@ export const LiveRecordingView: React.FC<LiveRecordingViewProps> = ({
               }}
             >
               <Square size={11} fill="currentColor" strokeWidth={0} />
-              <span>{stopping ? 'Stopping…' : 'Stop recording'}</span>
+              <span>{stopping ? 'Stopping…' : 'Stop'}</span>
             </button>
           </div>
         </div>

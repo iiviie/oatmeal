@@ -199,21 +199,21 @@ const PERMISSIONS: Array<{
     kind: 'microphone',
     title: 'Microphone',
     tag: 'Required',
-    why: 'Records your side of the conversation.',
+    why: 'Records you.',
     help: 'macOS asks only once. In System Settings › Privacy & Security › Microphone, turn on Oatmeal, then come back here.',
   },
   {
     kind: 'systemAudio',
     title: 'System audio',
     tag: 'Recommended',
-    why: 'Needed to hear other people. Without it, only your voice is recorded.',
+    why: 'Records everyone else.',
     help: 'In System Settings › Privacy & Security › Screen & System Audio Recording, turn on Oatmeal. If macOS asks, quit and reopen Oatmeal.',
   },
   {
     kind: 'automation',
     title: 'Browser access',
     tag: 'Optional',
-    why: 'Lets Oatmeal notice when a Google Meet call is open. You can always start recording yourself.',
+    why: 'Notices when a Google Meet call is open.',
     help: 'Open your browser first, then try again. If you said no before, turn it on in System Settings › Privacy & Security › Automation, under Oatmeal.',
   },
 ];
@@ -388,10 +388,7 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
     <div className="detail-scroll">
       <div className="setup-column">
         <h1 className="setup-title">Set up Oatmeal</h1>
-        <p className="setup-intro">
-          Oatmeal records your calls and turns them into text. Everything here can wait, and you can
-          change it later in Settings.
-        </p>
+        <p className="setup-intro">You can change any of this later in Settings.</p>
 
         {failure && (
           <p className="setup-help warn" role="alert">
@@ -473,9 +470,8 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
         </ul>
 
         <p className="setup-privacy">
-          Recordings stay on this Mac. Data goes elsewhere only with these options: notes by Codex
-          (OpenAI) or Claude (Anthropic) send the transcript, a webhook sends it to your URL, and
-          Sarvam transcription uploads the audio.
+          Recordings stay on this Mac. Notes by Codex, Claude or a webhook send out the transcript.
+          Sarvam uploads the audio.
         </p>
 
         <button type="button" className="empty-cta" onClick={onDone}>

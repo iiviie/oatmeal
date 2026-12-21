@@ -437,7 +437,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
             <>
               <div className="sheet-group">
                 <div className="sheet-row">
-                  <span className="sheet-label">Detect Meet &amp; Slack Huddles</span>
+                  <span className="sheet-label">Notice Meet and Slack calls</span>
                   <button
                     type="button"
                     role="switch"
@@ -452,7 +452,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
 
                 <div className={`sheet-row ${!settings.watcherEnabled ? 'disabled' : ''}`}>
                   <span className="sheet-label">
-                    {Math.max(3, settings.countdownSeconds || 5)}-second auto-record alert
+                    {Math.max(3, settings.countdownSeconds || 5)}-second countdown, then record
                   </span>
                   <button
                     type="button"
@@ -552,7 +552,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
             <>
               <div className="sheet-group">
                 <div className="sheet-row">
-                  <span className="sheet-label">Auto-transcribe after calls</span>
+                  <span className="sheet-label">Transcribe automatically</span>
                   <button
                     type="button"
                     role="switch"
@@ -718,7 +718,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
             <>
               <div className="sheet-group">
                 <div className="sheet-row">
-                  <span className="sheet-label">Auto-generate after transcription</span>
+                  <span className="sheet-label">Write notes automatically</span>
                   <button
                     type="button"
                     role="switch"
@@ -805,7 +805,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
 
                 {shownAgents.length > 0 && (
                   <div className="sheet-row">
-                    <span className="sheet-label">Installed or signed in just now?</span>
+                    <span className="sheet-label">Just installed or signed in?</span>
                     {checkAgainButton}
                   </div>
                 )}

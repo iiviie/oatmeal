@@ -22,16 +22,6 @@ export function formatDurationShort(sec: number): string {
   return remM > 0 ? `${hrs}h ${remM}m` : `${hrs}h`;
 }
 
-export function formatDurationLong(sec: number): string {
-  const total = Math.round(safeSeconds(sec));
-  const hrs = Math.floor(total / 3600);
-  const mins = Math.floor((total % 3600) / 60);
-  const s = total % 60;
-  if (hrs > 0) return `${hrs}h ${mins}m ${s}s`;
-  if (mins > 0) return `${mins}m ${s}s`;
-  return `${s}s`;
-}
-
 export function formatClock(sec: number): string {
   const total = Math.floor(safeSeconds(sec));
   const hrs = Math.floor(total / 3600);
@@ -49,18 +39,11 @@ export function formatTimeOfDay(ts: number): string {
   });
 }
 
-export function formatDateRange(startedAt: number, endedAt: number): string {
-  const start = new Date(startedAt);
+export function formatDayTime(ts: number): string {
+  const d = new Date(ts);
   const now = new Date();
-  const dayLabel = isSameDay(start, now)
-    ? 'Today'
-    : isYesterday(start, now)
-      ? 'Yesterday'
-      : formatShortDate(start, now);
-
-  const startStr = formatTimeOfDay(startedAt);
-  const endStr = formatTimeOfDay(endedAt);
-  return `${dayLabel}, ${startStr} – ${endStr}`;
+  const day = isSameDay(d, now) ? 'Today' : isYesterday(d, now) ? 'Yesterday' : formatShortDate(d, now);
+  return `${day}, ${formatTimeOfDay(ts)}`;
 }
 
 export function formatSidebarTime(ts: number): string {

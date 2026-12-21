@@ -220,7 +220,7 @@ class OatmealApp {
   }
 
   public async init(): Promise<void> {
-    nativeTheme.themeSource = 'light';
+    nativeTheme.themeSource = 'dark';
     this.storage = new LocalStorage(app.getPath('userData'));
     this.transcriber = new TranscriberService(app.getPath('userData'));
     this.helperPath = resolveHelperBinary();
@@ -400,7 +400,7 @@ class OatmealApp {
       title: 'Oatmeal',
       titleBarStyle: 'hiddenInset',
       trafficLightPosition: { x: 16, y: 18 },
-      backgroundColor: '#FAF9F6',
+      backgroundColor: '#171615',
       show: false,
       webPreferences: {
         preload: path.join(__dirname, 'preload.js'),

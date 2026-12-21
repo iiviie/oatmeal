@@ -35,7 +35,7 @@ export function describeMissingAgent(
       if (codexReady || claudeReady) return null;
       return agents.codexAvailable || agents.claudeAvailable
         ? 'Your notes agent is installed but not signed in.'
-        : 'Automatic notes need the Codex or Claude Code command-line app, and neither is installed.';
+        : 'Automatic notes need Codex or Claude Code, and neither is installed.';
     case 'codex':
       if (codexReady) return null;
       return agents.codexAvailable ? 'Codex is not signed in.' : 'Codex is not installed.';
@@ -552,7 +552,7 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
           className="notes-textarea"
           value={draft}
           onChange={(e) => updateDraft(e.target.value)}
-          placeholder="Write meeting notes in Markdown… Use [12:34] for clickable timestamps and - [ ] for action items."
+          placeholder="Write notes…  [12:34] links to a moment, - [ ] adds a to-do"
           autoFocus
           onKeyDown={(e) => {
             if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
@@ -568,7 +568,7 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
           <span className="notes-editor-hint" role="status">
             {changedUnderneath
               ? 'These notes changed since you started editing. Saving replaces them.'
-              : 'Markdown supported · ⌘S to save · Esc keeps your draft'}
+              : '⌘S to save'}
           </span>
           <div className="notes-editor-actions">
             <button
@@ -627,17 +627,17 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
       {notices}
       <div className="transcript-empty-card">
         <FileText size={16} strokeWidth={1.7} className="future-icon" />
-        <div className="future-title">No meeting notes yet</div>
+        <div className="future-title">No notes yet</div>
         <p className="future-sub">
           {!hasTranscript
-            ? 'Transcribe this recording first, or write your own notes.'
+            ? 'Transcribe this meeting first, or write your own.'
             : missingAgent
               ? `${missingAgent} ${
                   canCopyPrompt
-                    ? 'You can copy the prompt and transcript into any AI chat, or write notes yourself.'
-                    : 'You can write notes yourself, or set up an agent.'
+                    ? 'You can paste the prompt into any AI chat instead.'
+                    : 'You can write them yourself.'
                 }`
-              : 'Turn this transcript into a summary with action items and clickable timestamps.'}
+              : 'Get a summary and action items from the transcript.'}
         </p>
         <div className="notes-empty-actions">
           {hasTranscript && missingAgent && canCopyPrompt && (

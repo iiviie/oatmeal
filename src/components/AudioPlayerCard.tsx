@@ -367,9 +367,65 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
         }}
       />
 
+      <div className="player-transport">
+
+        <button
+            type="button"
+            className="skip-btn"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              skipBy(-15);
+            }}
+            title="Back 15s (J)"
+            aria-label="Back 15 seconds"
+          >
+            <RotateCcw size={15} strokeWidth={1.8} />
+          </button>
+
+        <button
+            type="button"
+            className="play-btn"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              togglePlay();
+            }}
+            disabled={!mediaUrl}
+            title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
+            aria-label={isPlaying ? 'Pause' : 'Play'}
+          >
+            {isPlaying ? (
+              <Pause size={14} fill="currentColor" strokeWidth={0} />
+            ) : (
+              <Play size={14} fill="currentColor" strokeWidth={0} className="play-icon-nudge" />
+            )}
+          </button>
+
+        <button
+            type="button"
+            className="skip-btn"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              skipBy(15);
+            }}
+            title="Forward 15s (L)"
+            aria-label="Forward 15 seconds"
+          >
+            <RotateCw size={15} strokeWidth={1.8} />
+          </button>
+
+      </div>
+
+      <span className="player-time tabular">{formatClock(currentTime)}</span>
+
+      {(loadFailed || !mediaUrl) && (
+        <span className="player-status" role="status">
+          {mediaUrl ? 'Audio file is missing or can’t be played' : 'No audio file'}
+        </span>
+      )}
+
       <div
         ref={waveRef}
-        className="waveform-wrap"
+        className={`waveform-wrap ${loadFailed || !mediaUrl ? 'hidden' : ''}`}
         role="slider"
         aria-label="Audio scrubber"
         aria-valuemin={0}
@@ -398,7 +454,7 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
               !isPlayed &&
               barPos <= hoverRatio &&
               barPos >= progressRatio;
-            const heightPx = Math.max(4, Math.round(amp * 46));
+            const heightPx = Math.max(3, Math.round(amp * 26));
             return (
               <span
                 key={idx}
@@ -422,87 +478,32 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
         )}
       </div>
 
-      <div className="time-row">
-        <span className="tabular">{formatClock(currentTime)}</span>
-        {(loadFailed || !mediaUrl) && (
-          <span role="status">
-            {mediaUrl ? 'Audio file is missing or can’t be played' : 'No audio file'}
-          </span>
-        )}
-        <button
+      <button
           type="button"
           className="time-remaining-btn tabular"
           onClick={(e) => {
             e.currentTarget.blur();
             setShowRemaining((v) => !v);
           }}
-          title="Toggle remaining / total duration"
+          title="Time left / total"
         >
           {showRemaining ? `-${formatClock(remainingSec)}` : formatClock(duration)}
         </button>
-      </div>
 
-      <div className="transport-row">
-        <button
+      <button
           type="button"
           className={`speed-pill tabular ${currentSpeed > 1 ? 'boosted' : ''}`}
           onClick={(e) => {
             e.currentTarget.blur();
             setSpeedIdx((i) => (i + 1) % SPEEDS.length);
           }}
-          title="Cycle playback speed"
+          title="Speed"
           aria-label={`Playback speed ${currentSpeed}×`}
         >
           {currentSpeed}×
         </button>
 
-        <div className="transport-center">
-          <button
-            type="button"
-            className="skip-btn"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              skipBy(-15);
-            }}
-            title="Back 15s (J)"
-            aria-label="Back 15 seconds"
-          >
-            <RotateCcw size={17} strokeWidth={1.8} />
-          </button>
-
-          <button
-            type="button"
-            className="play-btn"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              togglePlay();
-            }}
-            disabled={!mediaUrl}
-            title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
-            aria-label={isPlaying ? 'Pause' : 'Play'}
-          >
-            {isPlaying ? (
-              <Pause size={16} fill="currentColor" strokeWidth={0} />
-            ) : (
-              <Play size={16} fill="currentColor" strokeWidth={0} className="play-icon-nudge" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            className="skip-btn"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              skipBy(15);
-            }}
-            title="Forward 15s (L)"
-            aria-label="Forward 15 seconds"
-          >
-            <RotateCw size={17} strokeWidth={1.8} />
-          </button>
-        </div>
-
-        <div className="stem-segmented" role="group" aria-label="Audio track stem">
+      <div className="stem-segmented" role="group" aria-label="Who to hear">
           <button
             type="button"
             className={`stem-btn ${track === 'all' ? 'active' : ''}`}
@@ -512,7 +513,7 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
               e.currentTarget.blur();
               switchTrack('all');
             }}
-            title="Full meeting audio (1)"
+            title="Everyone (1)"
           >
             All
           </button>
@@ -527,11 +528,11 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
             }}
             title={
               trackAvailability.system
-                ? 'Call / system audio stem (2)'
-                : 'No system audio stem recorded'
+                ? 'Only the call (2)'
+                : 'The call was not recorded'
             }
           >
-            System
+            Them
           </button>
           <button
             type="button"
@@ -542,12 +543,11 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
               e.currentTarget.blur();
               switchTrack('mic');
             }}
-            title={trackAvailability.mic ? 'Your microphone stem (3)' : 'No microphone stem'}
+            title={trackAvailability.mic ? 'Only you (3)' : 'Your mic was not recorded'}
           >
-            Mic
+            You
           </button>
         </div>
-      </div>
     </div>
   );
 };

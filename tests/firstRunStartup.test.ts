@@ -81,6 +81,7 @@ vi.mock('child_process', async (original) => {
         stdout: new PassThrough(),
         stderr: new PassThrough(),
         kill: vi.fn(),
+        unref: vi.fn(),
       });
       setImmediate(() => child.emit('error', missing()));
       return child;

@@ -1,6 +1,6 @@
 {
   "name": "oatmeal",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Local-first macOS meeting recorder with automatic Google Meet & Slack Huddle detection",
   "main": "dist-electron/electron/main.js",
@@ -9,6 +9,7 @@
     "build:electron": "tsc -p tsconfig.main.json",
     "build:renderer": "vite build",
     "build": "npm run build:native && npm run build:electron && npm run build:renderer",
+    "setup:rumble": "bash scripts/setup-rumble-env.sh",
     "package:mac": "bash scripts/package-mac.sh",
     "install:app": "bash scripts/package-mac.sh --install",
     "dev": "npm run build:native && npm run build:electron && concurrently -k \"vite --port 5179\" \"wait-on http://localhost:5179 && ELECTRON_DEV_URL=http://localhost:5179 electron .\"",

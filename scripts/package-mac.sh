@@ -7,6 +7,38 @@ BUNDLE_ID="com.oatmeal.app"
 OUT_ROOT="$ROOT_DIR/release"
 APP_BUNDLE="$OUT_ROOT/${APP_NAME}.app"
 INSTALL_DEST="/Applications/${APP_NAME}.app"
+VERSION="$(node -p 'require(process.argv[1]).version' "$ROOT_DIR/package.json")"
+
+process_running() {
+  local line
+  while IFS= read -r line; do
+    case "$line" in
+      "$1"|"$1 "*) return 0 ;;
+    esac
+  done < <(ps -axww -o command=)
+  return 1
+}
+
+# Quitting mid-recording or mid-transcription would cut that work short.
+refuse_if_busy() {
+  local resources="$1/Contents/Resources/native"
+  if process_running "$resources/oatmeal-helper record"; then
+    echo "Error: Oatmeal is recording. Stop the recording, then run this again." >&2
+    exit 1
+  fi
+  if [[ "$(ps -axww -o command=)" == *"$resources/rumble_transcribe.py"* ]]; then
+    echo "Error: Oatmeal is transcribing. Wait for it to finish, then run this again." >&2
+    exit 1
+  fi
+}
+
+if [ "${1:-}" = "--install" ]; then
+  refuse_if_busy "$INSTALL_DEST"
+fi
+if process_running "$APP_BUNDLE/Contents/MacOS/$APP_NAME"; then
+  echo "Error: $APP_BUNDLE is running. Quit it first, then run this again." >&2
+  exit 1
+fi
 
 bash "$ROOT_DIR/scripts/ensure-electron.sh"
 
@@ -18,7 +50,22 @@ fi
 
 echo "==> Building native helper, Electron main, and renderer..."
 cd "$ROOT_DIR"
+# tsc never removes output for deleted sources, so start clean.
+rm -rf "$ROOT_DIR/dist" "$ROOT_DIR/dist-electron"
 npm run build
+
+for required in \
+  dist/index.html \
+  dist/alert.html \
+  dist-electron/electron/main.js \
+  dist-electron/electron/preload.js \
+  native/bin/oatmeal-helper \
+  native/rumble_transcribe.py; do
+  if [ ! -s "$ROOT_DIR/$required" ]; then
+    echo "Error: build output is missing $required" >&2
+    exit 1
+  fi
+done
 
 echo "==> Generating macOS .icns app icon..."
 ICON_WORK="$OUT_ROOT/icon-build"
@@ -50,7 +97,7 @@ PLIST="$APP_BUNDLE/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable $APP_NAME" "$PLIST"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID" "$PLIST"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIconFile Oatmeal.icns" "$PLIST"
-/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 0.2.0" "$PLIST"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$PLIST"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion 2" "$PLIST"
 
 # macOS privacy descriptions for TCC prompts
@@ -80,7 +127,7 @@ chmod +x "$APP_BUNDLE/Contents/Resources/native/oatmeal-helper" "$APP_BUNDLE/Con
 
 SIGN_IDENTITY="${OATMEAL_SIGN_IDENTITY:-}"
 if [ -z "$SIGN_IDENTITY" ]; then
-  SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development:|Developer ID Application:/ {print $2; exit}' || true)"
+  SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk '/Apple Development:|Developer ID Application:/ {print $2; exit}' || true)"
 fi
 
 if [ -n "$SIGN_IDENTITY" ]; then
@@ -90,19 +137,51 @@ else
   echo "==> Signing Oatmeal.app (ad-hoc — set OATMEAL_SIGN_IDENTITY for persistent TCC permissions)..."
   codesign --force --deep --sign - "$APP_BUNDLE"
 fi
+codesign --verify --deep --strict "$APP_BUNDLE"
 
 rm -rf "$ICON_WORK"
 echo "==> Built $APP_BUNDLE"
 
 if [ "${1:-}" = "--install" ]; then
   echo "==> Installing to $INSTALL_DEST..."
-  # Quit existing running Oatmeal instance cleanly if open
-  osascript -e 'tell application "Oatmeal" to quit' >/dev/null 2>&1 || true
-  sleep 0.5
-  rm -rf "$INSTALL_DEST"
-  ditto "$APP_BUNDLE" "$INSTALL_DEST"
+  STAGED="/Applications/.${APP_NAME}.new.$$"
+  PREVIOUS="/Applications/.${APP_NAME}.old.$$"
+  trap 'rm -rf "$STAGED"' EXIT
+  ditto "$APP_BUNDLE" "$STAGED"
+
+  refuse_if_busy "$INSTALL_DEST"
+  WAS_RUNNING=0
+  if process_running "$INSTALL_DEST/Contents/MacOS/$APP_NAME"; then
+    WAS_RUNNING=1
+    echo "==> Quitting the running Oatmeal..."
+    osascript -e "tell application \"$INSTALL_DEST\" to quit" >/dev/null 2>&1 || true
+    for _ in $(seq 1 60); do
+      process_running "$INSTALL_DEST/Contents/MacOS/$APP_NAME" || break
+      sleep 0.5
+    done
+    if process_running "$INSTALL_DEST/Contents/MacOS/$APP_NAME"; then
+      echo "Error: Oatmeal did not quit. The installed app was not changed; quit it and run this again." >&2
+      exit 1
+    fi
+  fi
+
+  if [ -e "$INSTALL_DEST" ]; then
+    mv "$INSTALL_DEST" "$PREVIOUS"
+  fi
+  if ! mv "$STAGED" "$INSTALL_DEST"; then
+    if [ -e "$PREVIOUS" ]; then
+      mv "$PREVIOUS" "$INSTALL_DEST"
+    fi
+    echo "Error: could not install the new app; the previous one was put back." >&2
+    exit 1
+  fi
+  rm -rf "$PREVIOUS" || echo "Warning: could not remove $PREVIOUS" >&2
+
   # Register with LaunchServices & Spotlight so Raycast & Spotlight index it immediately
   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$INSTALL_DEST" >/dev/null 2>&1 || true
   mdimport "$INSTALL_DEST" >/dev/null 2>&1 || true
   echo "✓ Installed $INSTALL_DEST — launchable via Spotlight and Raycast!"
+  if [ "$WAS_RUNNING" = 1 ]; then
+    echo "  Oatmeal was quit for the update. Open it again to resume meeting detection."
+  fi
 fi

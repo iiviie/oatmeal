@@ -426,6 +426,10 @@
   pointer-events: none;
 }
 
+.sheet-row.disabled :disabled {
+  opacity: 1;
+}
+
 .sheet-row-clickable {
   text-align: left;
   transition: background-color 120ms;
@@ -776,7 +780,7 @@
 }
 
 .title-input {
-  width: 100%;
+  width: calc(100% + 16px);
   font-family: var(--font-display);
   font-size: 22px;
   font-weight: 600;
@@ -822,6 +826,32 @@
   height: 52px;
   cursor: pointer;
   touch-action: none;
+}
+
+.waveform-wrap:focus {
+  outline: none;
+}
+
+.waveform-wrap:focus-visible {
+  outline: 2px solid var(--accent-primary-mid);
+  outline-offset: 4px;
+  border-radius: 4px;
+}
+
+.play-btn:disabled,
+.stop-recording-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wave-bar {
+    transition: none;
+  }
+
+  .live-card .record-dot.pulsing {
+    animation: none;
+  }
 }
 
 .waveform-bars {

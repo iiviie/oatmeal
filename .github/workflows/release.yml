@@ -1,0 +1,87 @@
+name: Release
+
+# Pushing a tag such as v0.2.0 builds the DMG and attaches it to a DRAFT release.
+#
+# Optional secrets. Without them the DMG is ad-hoc signed and not notarized:
+#   MACOS_CERTIFICATE_P12        base64 of a Developer ID Application certificate exported as .p12
+#   MACOS_CERTIFICATE_PASSWORD   its export password
+#   NOTARY_KEY_P8                contents of an App Store Connect API key (.p8)
+#   NOTARY_KEY_ID, NOTARY_ISSUER its key id and issuer id
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  dmg:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check that the tag matches package.json
+        run: |
+          version="$(node -p 'require("./package.json").version')"
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $version"
+            exit 1
+          fi
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+      - name: Import signing certificate
+        env:
+          CERT_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+        run: |
+          if [ -z "$CERT_P12" ]; then
+            echo "::warning::No signing certificate: this DMG will be ad-hoc signed and not notarized."
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password="$(openssl rand -hex 24)"
+          printf '%s' "$CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 7200 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          rm -f "$RUNNER_TEMP/cert.p12"
+          if [ -n "$NOTARY_KEY_P8" ]; then
+            printf '%s\n' "$NOTARY_KEY_P8" > "$RUNNER_TEMP/notary.p8"
+            echo "OATMEAL_NOTARY_KEY=$RUNNER_TEMP/notary.p8" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No notarization key: macOS will block this DMG on first open."
+          fi
+
+      - name: Build DMG
+        env:
+          OATMEAL_NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          OATMEAL_NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+        run: bash scripts/build-dmg.sh
+
+      - name: Attach to a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null)" = "true" ]; then
+            gh release upload "$GITHUB_REF_NAME" release/*.dmg release/*.dmg.sha256 --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" release/*.dmg release/*.dmg.sha256 \
+              --draft --verify-tag --generate-notes --title "Oatmeal $GITHUB_REF_NAME"
+          fi
+
+      - name: Remove signing files
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/notary.p8"
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true

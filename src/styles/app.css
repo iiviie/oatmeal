@@ -37,7 +37,7 @@
   inset: var(--sheet-gap) var(--sheet-gap) var(--sheet-gap) 0;
   border-radius: var(--radius-lg);
   background: var(--bg-canvas);
-  box-shadow: inset 0 0 0 1px rgba(245, 228, 204, 0.045);
+  box-shadow: inset 0 0 0 1px rgba(255, 232, 214, 0.045);
 }
 
 .detail-pane:has(> .player)::before {
@@ -373,13 +373,15 @@
 }
 
 /* The two sides of a meeting are words on the page, not a control */
-.topbar .segmented {
+.topbar .segmented,
+.sheet-header .segmented {
   gap: 20px;
   padding: 0;
   background: none;
 }
 
-.topbar .seg {
+.topbar .seg,
+.sheet-header .seg {
   position: relative;
   height: 28px;
   padding: 0;
@@ -389,12 +391,15 @@
 }
 
 .topbar .seg:hover,
-.topbar .seg.active {
+.topbar .seg.active,
+.sheet-header .seg:hover,
+.sheet-header .seg.active {
   background: none;
   color: var(--ink);
 }
 
-.topbar .seg.active::after {
+.topbar .seg.active::after,
+.sheet-header .seg.active::after {
   content: '';
   position: absolute;
   left: 0;
@@ -496,7 +501,12 @@
   overflow-y: auto;
   /* Equal gutters keep this column in line with the top row and the player */
   scrollbar-gutter: stable both-edges;
-  padding: 24px 0 56px;
+  padding: 20px 0 48px;
+}
+
+/* The page shows its scrollbar only to a pointer on it */
+.detail-scroll:not(:hover)::-webkit-scrollbar-thumb {
+  background-color: transparent;
 }
 
 .detail-scroll > .column {
@@ -529,7 +539,7 @@
 }
 
 .detail-meta {
-  margin: 8px 0 36px;
+  margin: 6px 0 32px;
   font-size: 13px;
   line-height: 20px;
   color: var(--ink-3);
@@ -781,7 +791,7 @@
   font-size: 19px;
   font-weight: 600;
   line-height: 26px;
-  margin: 36px 0 10px;
+  margin: 32px 0 8px;
 }
 
 .notes-h3 {
@@ -864,8 +874,8 @@
   width: 16px;
   height: 16px;
   appearance: none;
-  border: 1.5px solid var(--ink-3);
-  border-radius: 4px;
+  border: 1.5px solid #7f7469;
+  border-radius: 5px;
   cursor: pointer;
 }
 
@@ -926,7 +936,7 @@
 
 .notes-editor-bar {
   position: sticky;
-  bottom: -56px;
+  bottom: -48px;
   padding: 12px 0;
   display: flex;
   align-items: center;

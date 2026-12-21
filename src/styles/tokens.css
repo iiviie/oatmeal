@@ -2,16 +2,16 @@
   color-scheme: dark;
 
   /* A lit page on a dark desk. Brown is only a trace; the warmth is in the ink. */
-  --bg-desk: #12100e;
-  --bg-canvas: #1b1816;
+  --bg-desk: #13100e;
+  --bg-canvas: #1e1a17;
   --bg-sidebar: var(--bg-desk);
-  --bg-panel: #292521;
+  --bg-panel: #2b2523;
 
-  --fill-weak: rgba(245, 228, 204, 0.05);
-  --fill: rgba(245, 228, 204, 0.085);
-  --fill-strong: rgba(245, 228, 204, 0.14);
-  --fill-stronger: rgba(245, 228, 204, 0.21);
-  --line: rgba(245, 228, 204, 0.085);
+  --fill-weak: rgba(255, 232, 214, 0.05);
+  --fill: rgba(255, 232, 214, 0.085);
+  --fill-strong: rgba(255, 232, 214, 0.14);
+  --fill-stronger: rgba(255, 232, 214, 0.21);
+  --line: rgba(255, 232, 214, 0.085);
 
   --ink: #f0e8dc;
   --ink-2: #bfb4a6;
@@ -25,7 +25,7 @@
   --accent-soft: rgba(226, 172, 95, 0.1);
   --accent-fill: #e9dfd0;
   --accent-fill-hover: #f7efe3;
-  --on-accent: #1b1816;
+  --on-accent: #1e1a17;
 
   /* Red only means recording or delete */
   --red: #ff4b3e;
@@ -35,14 +35,15 @@
   --amber: #ebbd7a;
   --green: #a3bf86;
 
-  --shadow: 0 18px 48px rgba(8, 6, 4, 0.6), 0 0 0 1px rgba(245, 228, 204, 0.1);
+  --shadow: 0 18px 48px rgba(8, 6, 4, 0.6), 0 0 0 1px rgba(255, 232, 214, 0.1);
 
   --radius: 7px;
   --radius-lg: 11px;
 
   --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif;
-  --font-display: ui-serif, 'New York', Georgia, serif;
-  --font-read: ui-serif, 'New York', Georgia, serif;
+  /* Chromium cannot load New York, by name or as ui-serif. Iowan ships with every Mac. */
+  --font-display: 'Iowan Old Style', Charter, Georgia, serif;
+  --font-read: var(--font-display);
   --font-mono: 'SF Mono', ui-monospace, Menlo, monospace;
 
   --ease: cubic-bezier(0.2, 0, 0, 1);
@@ -114,14 +115,14 @@ button {
 
 ::-webkit-scrollbar-thumb {
   min-height: 32px;
-  background: rgba(245, 228, 204, 0.2);
+  background: rgba(255, 232, 214, 0.2);
   background-clip: padding-box;
   border: 2px solid transparent;
   border-radius: 99px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(245, 228, 204, 0.36);
+  background-color: rgba(255, 232, 214, 0.36);
 }
 
 @media (prefers-reduced-motion: reduce) {

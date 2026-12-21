@@ -32,6 +32,17 @@ export const LiveRecordingView: React.FC<LiveRecordingViewProps> = ({
   const targetLevels = useRef({ mic: 0, sys: 0 });
   const smoothLevels = useRef({ mic: 0.015, sys: 0.015 });
 
+  // A new recording can start while this view stays mounted
+  useEffect(() => {
+    titleDirty.current = false;
+    titleEdited.current = false;
+    titleAtFocus.current = recording.title;
+    setTitleDraft(recording.title);
+    if (stopTimer.current) clearTimeout(stopTimer.current);
+    stopTimer.current = null;
+    setStopping(false);
+  }, [recording.id]);
+
   // A detected meeting title may arrive while the user is typing their own
   useEffect(() => {
     if (!titleFocused.current && !titleDirty.current) setTitleDraft(recording.title);

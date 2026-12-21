@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { FileText, Sparkles } from 'lucide-react';
 import { NotesGenerationProgress, RecordingRecord } from '@shared/types';
 
@@ -19,20 +19,64 @@ function parseTimestampToSec(token: string): number {
   return parts[0] * 60 + parts[1];
 }
 
+interface NotesDraft {
+  text: string;
+  base: string;
+}
+
+// Drafts outlive the panel: tab switches unmount it, and a window close drops memory.
+const DRAFT_PREFIX = 'oatmeal.notesDraft.';
+const drafts = new Map<string, NotesDraft>();
+
+function readDraft(id: string): NotesDraft | undefined {
+  const cached = drafts.get(id);
+  if (cached) return cached;
+  try {
+    const parsed = JSON.parse(localStorage.getItem(DRAFT_PREFIX + id) ?? 'null');
+    if (typeof parsed?.text === 'string' && typeof parsed?.base === 'string') {
+      drafts.set(id, parsed);
+      return parsed;
+    }
+  } catch {
+    // Unreadable storage only costs persistence across restarts.
+  }
+  return undefined;
+}
+
+function writeDraft(id: string, draft: NotesDraft | null) {
+  if (draft) drafts.set(id, draft);
+  else drafts.delete(id);
+  try {
+    if (draft) localStorage.setItem(DRAFT_PREFIX + id, JSON.stringify(draft));
+    else localStorage.removeItem(DRAFT_PREFIX + id);
+  } catch {
+    // The in-memory copy still holds.
+  }
+}
+
+export function toggleCheckboxLine(markdown: string, lineIndex: number): string | null {
+  const lines = markdown.split('\n');
+  const match = lines[lineIndex]?.match(/^(\s*[-*+]\s+)\[([ xX])\]/);
+  if (!match) return null;
+  lines[lineIndex] =
+    `${match[1]}[${match[2] === ' ' ? 'x' : ' '}]` + lines[lineIndex].slice(match[0].length);
+  return lines.join('\n');
+}
+
 function renderInline(
   text: string,
   onSeekTo: (sec: number) => void,
   keyPrefix: string
 ): React.ReactNode[] {
   // Matches [mm:ss] or [h:mm:ss], **bold**, `code`, or *italic*
-  const tokenRegex = /(\[\d{1,2}:\d{2}(?::\d{2})?\]|\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*)/g;
+  const tokenRegex = /(\[\d{1,3}:\d{2}(?::\d{2})?\]|\*\*[^*]+\*\*|`[^`]+`|\*(?!\s)[^*]+(?<!\s)\*)/g;
   const parts = text.split(tokenRegex);
 
   return parts.map((part, idx) => {
     const key = `${keyPrefix}-${idx}`;
     if (!part) return null;
 
-    if (/^\[\d{1,2}:\d{2}(?::\d{2})?\]$/.test(part)) {
+    if (/^\[\d{1,3}:\d{2}(?::\d{2})?\]$/.test(part)) {
       const label = part.slice(1, -1);
       const sec = parseTimestampToSec(label);
       return (
@@ -51,11 +95,11 @@ function renderInline(
       );
     }
 
-    if (part.startsWith('**') && part.endsWith('**')) {
-      return <strong key={key}>{part.slice(2, -2)}</strong>;
+    if (part.length > 4 && part.startsWith('**') && part.endsWith('**')) {
+      return <strong key={key}>{renderInline(part.slice(2, -2), onSeekTo, key)}</strong>;
     }
 
-    if (part.startsWith('`') && part.endsWith('`')) {
+    if (part.length > 2 && part.startsWith('`') && part.endsWith('`')) {
       return (
         <code key={key} className="note-inline-code">
           {part.slice(1, -1)}
@@ -63,160 +107,21 @@ function renderInline(
       );
     }
 
-    if (part.startsWith('*') && part.endsWith('*')) {
-      return <em key={key}>{part.slice(1, -1)}</em>;
+    if (/^\*(?!\s)[^*]+(?<!\s)\*$/.test(part)) {
+      return <em key={key}>{renderInline(part.slice(1, -1), onSeekTo, key)}</em>;
     }
 
     return <React.Fragment key={key}>{part}</React.Fragment>;
   });
 }
 
-export const NotesPanel: React.FC<NotesPanelProps> = ({
-  recording,
-  notesJob,
-  editing,
-  onSetEditing,
-  onSaveNotes,
-  onGenerateNotes,
-  onOpenSettings,
-  onSeekTo,
-}) => {
-  const markdown = recording.notes?.markdown ?? '';
-  const [draft, setDraft] = useState(markdown);
-  const isGenerating = notesJob?.status === 'generating';
-  const hasTranscript = (recording.transcript?.segments.length ?? 0) > 0;
+interface NotesBodyProps {
+  markdown: string;
+  onSeekTo: (sec: number) => void;
+  onToggle: (lineIndex: number) => void;
+}
 
-  useEffect(() => {
-    setDraft(markdown);
-  }, [recording.id, markdown]);
-
-  const handleToggleCheckbox = (lineIndex: number) => {
-    const lines = markdown.split('\n');
-    const line = lines[lineIndex];
-    if (!line) return;
-    if (/^(\s*[-*]\s+)\[ \]/.test(line)) {
-      lines[lineIndex] = line.replace(/^(\s*[-*]\s+)\[ \]/, '$1[x]');
-    } else if (/^(\s*[-*]\s+)\[[xX]\]/.test(line)) {
-      lines[lineIndex] = line.replace(/^(\s*[-*]\s+)\[[xX]\]/, '$1[ ]');
-    } else {
-      return;
-    }
-    void onSaveNotes(lines.join('\n'));
-  };
-
-  if (editing) {
-    return (
-      <div className="notes-editor-wrap">
-        <textarea
-          className="notes-textarea"
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          placeholder="Write meeting notes in Markdown… Use [12:34] for clickable timestamps and - [ ] for action items."
-          autoFocus
-          onKeyDown={(e) => {
-            if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
-              e.preventDefault();
-              void onSaveNotes(draft).then(() => onSetEditing(false));
-            } else if (e.key === 'Escape') {
-              e.preventDefault();
-              setDraft(markdown);
-              onSetEditing(false);
-            }
-          }}
-        />
-        <div className="notes-editor-bar">
-          <span className="notes-editor-hint">Markdown supported · ⌘S to save</span>
-          <div className="notes-editor-actions">
-            <button
-              type="button"
-              className="btn-ghost"
-              onClick={() => {
-                setDraft(markdown);
-                onSetEditing(false);
-              }}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              className="notes-save-btn"
-              onClick={() => void onSaveNotes(draft).then(() => onSetEditing(false))}
-            >
-              Save notes
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  if (isGenerating) {
-    return (
-      <div className="transcript-progress-card">
-        <div className="transcript-progress-row">
-          <span className="transcript-spinner" />
-          <span className="transcript-progress-text">
-            {notesJob?.detail || 'Generating meeting notes…'}
-          </span>
-        </div>
-      </div>
-    );
-  }
-
-  if (notesJob?.status === 'error' && !markdown.trim()) {
-    return (
-      <div className="transcript-error-card">
-        <div className="transcript-error-msg">
-          {notesJob.error || 'Failed to generate meeting notes.'}
-        </div>
-        <div className="transcript-error-actions">
-          <button type="button" className="subtle-chip-btn" onClick={onGenerateNotes}>
-            Retry
-          </button>
-          <button type="button" className="subtle-chip-btn" onClick={onOpenSettings}>
-            Notes settings
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  if (!markdown.trim()) {
-    return (
-      <div className="transcript-empty-card">
-        <FileText size={16} strokeWidth={1.7} className="future-icon" />
-        <div className="future-title">No meeting notes yet</div>
-        <p className="future-sub">
-          {hasTranscript
-            ? 'Run your configured local agent (Codex / Claude) to summarize this transcript with clickable timestamps.'
-            : 'Transcribe this recording first, or write your own notes manually.'}
-        </p>
-        <div className="notes-empty-actions">
-          {hasTranscript && (
-            <button
-              type="button"
-              className="notes-empty-btn"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onGenerateNotes();
-              }}
-            >
-              <Sparkles size={13} strokeWidth={1.8} />
-              <span>Generate notes</span>
-            </button>
-          )}
-          <button
-            type="button"
-            className="notes-empty-secondary"
-            onClick={() => onSetEditing(true)}
-          >
-            Write manually
-          </button>
-        </div>
-      </div>
-    );
-  }
-
+const NotesBody = memo(function NotesBody({ markdown, onSeekTo, onToggle }: NotesBodyProps) {
   const lines = markdown.split('\n');
   const elements: React.ReactNode[] = [];
   let listItems: React.ReactNode[] = [];
@@ -232,11 +137,45 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
     }
   };
 
-  lines.forEach((rawLine, idx) => {
+  let fence: string[] | null = null;
+  const flushFence = (key: string) => {
+    if (!fence) return;
+    elements.push(
+      <pre key={key} className="notes-p" style={{ whiteSpace: 'pre-wrap' }}>
+        <code>{fence.join('\n')}</code>
+      </pre>
+    );
+    fence = null;
+  };
+
+  lines.forEach((sourceLine, idx) => {
+    const rawLine = sourceLine.replace(/\r$/, '');
     const trimmed = rawLine.trim();
+
+    if (trimmed.startsWith('```')) {
+      flushList(`list-${idx}`);
+      if (fence) flushFence(`code-${idx}`);
+      else fence = [];
+      return;
+    }
+    if (fence) {
+      fence.push(rawLine);
+      return;
+    }
 
     if (!trimmed) {
       flushList(`list-${idx}`);
+      return;
+    }
+
+    const deepHeading = trimmed.match(/^#{4,6}\s+(.*)$/);
+    if (deepHeading) {
+      flushList(`list-${idx}`);
+      elements.push(
+        <h5 key={`h5-${idx}`} className="notes-h3">
+          {renderInline(deepHeading[1], onSeekTo, `h5-${idx}`)}
+        </h5>
+      );
       return;
     }
 
@@ -270,7 +209,7 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
       return;
     }
 
-    const checkMatch = rawLine.match(/^(\s*)[-*]\s+\[([ xX])\]\s+(.*)$/);
+    const checkMatch = rawLine.match(/^(\s*)[-*+]\s+\[([ xX])\]\s+(.*)$/);
     if (checkMatch) {
       const checked = checkMatch[2].toLowerCase() === 'x';
       const content = checkMatch[3];
@@ -281,7 +220,7 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
               type="checkbox"
               className="notes-checkbox"
               checked={checked}
-              onChange={() => handleToggleCheckbox(idx)}
+              onChange={() => onToggle(idx)}
             />
             <span className="notes-check-text">
               {renderInline(content, onSeekTo, `chk-${idx}`)}
@@ -292,9 +231,9 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
       return;
     }
 
-    const bulletMatch = rawLine.match(/^(\s*)[-*]\s+(.*)$/);
+    const bulletMatch = rawLine.match(/^(\s*)[-*+]\s+(.*)$/);
     if (bulletMatch) {
-      const nested = bulletMatch[1].length >= 2;
+      const nested = /\t| {2}/.test(bulletMatch[1]);
       const content = bulletMatch[2];
       listItems.push(
         <li key={`li-${idx}`} className={`notes-bullet ${nested ? 'nested' : ''}`}>
@@ -313,9 +252,263 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
   });
 
   flushList('list-end');
+  flushFence('code-end');
+
+  return <article className="notes-article">{elements}</article>;
+});
+
+export const NotesPanel: React.FC<NotesPanelProps> = ({
+  recording,
+  notesJob,
+  editing,
+  onSetEditing,
+  onSaveNotes,
+  onGenerateNotes,
+  onOpenSettings,
+  onSeekTo,
+}) => {
+  const markdown = recording.notes?.markdown ?? '';
+  const recordingId = recording.id;
+  const [, rerender] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<{ id: string; message: string } | null>(null);
+  const [pendingToggle, setPendingToggle] = useState<{ id: string; text: string } | null>(null);
+  const pendingToggleRef = useRef<{ id: string; text: string } | null>(null);
+  const currentIdRef = useRef(recordingId);
+  currentIdRef.current = recordingId;
+
+  const stored = readDraft(recordingId);
+  const draft = stored?.text ?? markdown;
+  const hasUnsavedDraft = stored !== undefined && stored.text !== markdown;
+  const changedUnderneath = hasUnsavedDraft && stored.base !== markdown;
+  const shownMarkdown = pendingToggle?.id === recordingId ? pendingToggle.text : markdown;
+  const errorMessage = saveError?.id === recordingId ? saveError.message : null;
+  const isGenerating = notesJob?.status === 'generating';
+  const hasTranscript = (recording.transcript?.segments.length ?? 0) > 0;
+
+  const updateDraft = (text: string) => {
+    writeDraft(recordingId, text === markdown ? null : { text, base: stored?.base ?? markdown });
+    rerender((n) => n + 1);
+  };
+
+  const discardDraft = () => {
+    writeDraft(recordingId, null);
+    setSaveError(null);
+    rerender((n) => n + 1);
+  };
+
+  const saveDraft = async () => {
+    if (saving) return;
+    const id = recordingId;
+    const text = draft;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      await onSaveNotes(text);
+      const latest = readDraft(id);
+      const typedMore = latest !== undefined && latest.text !== text;
+      writeDraft(id, typedMore ? { text: latest.text, base: text } : null);
+      if (!typedMore && currentIdRef.current === id) onSetEditing(false);
+    } catch (err) {
+      setSaveError({
+        id,
+        message: `Notes were not saved. ${err instanceof Error ? err.message : 'Please try again.'}`,
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleToggleCheckbox = (lineIndex: number) => {
+    const pending = pendingToggleRef.current;
+    const next = toggleCheckboxLine(
+      pending?.id === recordingId ? pending.text : markdown,
+      lineIndex
+    );
+    if (next === null) return;
+    const entry = { id: recordingId, text: next };
+    pendingToggleRef.current = entry;
+    setPendingToggle(entry);
+    setSaveError(null);
+    onSaveNotes(next)
+      .catch(() =>
+        setSaveError({ id: entry.id, message: 'That change was not saved. Please try again.' })
+      )
+      .finally(() => {
+        if (pendingToggleRef.current !== entry) return;
+        pendingToggleRef.current = null;
+        setPendingToggle(null);
+      });
+  };
+
+  // Stable callbacks keep the rendered notes from re-parsing on every playback tick.
+  const handlersRef = useRef({ onSeekTo, handleToggleCheckbox });
+  useEffect(() => {
+    handlersRef.current = { onSeekTo, handleToggleCheckbox };
+  });
+  const seekTo = useCallback((sec: number) => handlersRef.current.onSeekTo(sec), []);
+  const toggleLine = useCallback(
+    (lineIndex: number) => handlersRef.current.handleToggleCheckbox(lineIndex),
+    []
+  );
+
+  const notices = (
+    <>
+      {errorMessage && (
+        <div className="transcript-error-card" role="alert" style={{ marginBottom: 14 }}>
+          <div className="transcript-error-msg">{errorMessage}</div>
+        </div>
+      )}
+      {!editing && hasUnsavedDraft && (
+        <div className="transcript-progress-card" style={{ marginBottom: 14 }}>
+          <div className="transcript-progress-row">
+            <span className="transcript-progress-text">You have unsaved edits to these notes.</span>
+            <button type="button" className="subtle-chip-btn" onClick={() => onSetEditing(true)}>
+              Resume editing
+            </button>
+            <button type="button" className="subtle-chip-btn" onClick={discardDraft}>
+              Discard
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+
+  if (editing) {
+    return (
+      <>
+      {notices}
+      <div className="notes-editor-wrap">
+        <textarea
+          key={recordingId}
+          aria-label="Meeting notes in Markdown"
+          className="notes-textarea"
+          value={draft}
+          onChange={(e) => updateDraft(e.target.value)}
+          placeholder="Write meeting notes in Markdown… Use [12:34] for clickable timestamps and - [ ] for action items."
+          autoFocus
+          onKeyDown={(e) => {
+            if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+              e.preventDefault();
+              void saveDraft();
+            } else if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              onSetEditing(false);
+            }
+          }}
+        />
+        <div className="notes-editor-bar">
+          <span className="notes-editor-hint" role="status">
+            {changedUnderneath
+              ? 'These notes changed since you started editing. Saving replaces them.'
+              : 'Markdown supported · ⌘S to save · Esc keeps your draft'}
+          </span>
+          <div className="notes-editor-actions">
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={() => {
+                discardDraft();
+                onSetEditing(false);
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="notes-save-btn"
+              disabled={saving}
+              onClick={() => void saveDraft()}
+            >
+              {saving ? 'Saving…' : 'Save notes'}
+            </button>
+          </div>
+        </div>
+      </div>
+      </>
+    );
+  }
+
+  if (isGenerating) {
+    return (
+      <>
+      {notices}
+      <div className="transcript-progress-card" role="status">
+        <div className="transcript-progress-row">
+          <span className="transcript-spinner" />
+          <span className="transcript-progress-text">
+            {notesJob?.detail || 'Generating meeting notes…'}
+          </span>
+        </div>
+      </div>
+      </>
+    );
+  }
+
+  if (notesJob?.status === 'error' && !markdown.trim()) {
+    return (
+      <>
+      {notices}
+      <div className="transcript-error-card" role="alert">
+        <div className="transcript-error-msg">
+          {notesJob.error || 'Failed to generate meeting notes.'}
+        </div>
+        <div className="transcript-error-actions">
+          <button type="button" className="subtle-chip-btn" onClick={onGenerateNotes}>
+            Retry
+          </button>
+          <button type="button" className="subtle-chip-btn" onClick={onOpenSettings}>
+            Notes settings
+          </button>
+        </div>
+      </div>
+      </>
+    );
+  }
+
+  if (!markdown.trim()) {
+    return (
+      <>
+      {notices}
+      <div className="transcript-empty-card">
+        <FileText size={16} strokeWidth={1.7} className="future-icon" />
+        <div className="future-title">No meeting notes yet</div>
+        <p className="future-sub">
+          {hasTranscript
+            ? 'Run your configured local agent (Codex / Claude) to summarize this transcript with clickable timestamps.'
+            : 'Transcribe this recording first, or write your own notes manually.'}
+        </p>
+        <div className="notes-empty-actions">
+          {hasTranscript && (
+            <button
+              type="button"
+              className="notes-empty-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onGenerateNotes();
+              }}
+            >
+              <Sparkles size={13} strokeWidth={1.8} />
+              <span>Generate notes</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="notes-empty-secondary"
+            onClick={() => onSetEditing(true)}
+          >
+            Write manually
+          </button>
+        </div>
+      </div>
+      </>
+    );
+  }
 
   return (
     <>
+      {notices}
       {notesJob?.status === 'error' && (
         <div className="transcript-error-card" style={{ marginBottom: 14 }}>
           <div className="transcript-error-msg">
@@ -331,7 +524,7 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
           </div>
         </div>
       )}
-      <article className="notes-article">{elements}</article>
+      <NotesBody markdown={shownMarkdown} onSeekTo={seekTo} onToggle={toggleLine} />
     </>
   );
 };

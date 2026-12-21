@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Copy, RefreshCw, Sparkles } from 'lucide-react';
-import { RecordingRecord, TranscriptionProgress } from '@shared/types';
+import { RecordingRecord, TranscriptSegment, TranscriptionProgress } from '@shared/types';
 import { formatClock } from '../utils/format';
 
 interface TranscriptPanelProps {
@@ -13,6 +13,42 @@ interface TranscriptPanelProps {
   hideHeader?: boolean;
 }
 
+interface TranscriptTurnProps {
+  seg: TranscriptSegment;
+  isActive: boolean;
+  onSeekTo: (sec: number) => void;
+}
+
+// Memoized: playback ticks re-render the panel, and long meetings have thousands of turns.
+const TranscriptTurn = memo(function TranscriptTurn({ seg, isActive, onSeekTo }: TranscriptTurnProps) {
+  return (
+    <div
+      className={`transcript-turn ${isActive ? 'active' : ''}`}
+      data-segment-id={seg.id}
+      aria-current={isActive ? 'true' : undefined}
+    >
+      <div className="transcript-turn-meta">
+        <span className={`speaker-label ${seg.speaker === 'them' ? 'them' : 'you'}`}>
+          {seg.speaker === 'you' ? 'You' : 'Them'}
+        </span>
+        <button
+          type="button"
+          className="turn-timestamp tabular"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onSeekTo(seg.startSec);
+          }}
+          title={`Jump to ${formatClock(seg.startSec)}`}
+          aria-label={`Jump to ${formatClock(seg.startSec)}`}
+        >
+          {formatClock(seg.startSec)}
+        </button>
+      </div>
+      <p className="transcript-turn-text">{seg.text}</p>
+    </div>
+  );
+});
+
 export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   recording,
   progress,
@@ -22,7 +58,10 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   onOpenSettings,
   hideHeader = false,
 }) => {
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const listRef = useRef<HTMLDivElement>(null);
+  const lastActiveRef = useRef<Element | null>(null);
   const transcript = recording.transcript;
   const isBusy =
     Boolean(progress) &&
@@ -37,10 +76,37 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
           `[${formatClock(s.startSec)}] ${s.speaker === 'you' ? 'You' : 'Them'}: ${s.text}`
       )
       .join('\n');
-    await navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopyState('copied');
+    } catch {
+      setCopyState('failed');
+    }
+    clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopyState('idle'), 1800);
   };
+
+  useEffect(() => () => clearTimeout(copyTimerRef.current), []);
+
+  const onSeekToRef = useRef(onSeekTo);
+  useEffect(() => {
+    onSeekToRef.current = onSeekTo;
+  });
+  const seekTo = useCallback((sec: number) => onSeekToRef.current(sec), []);
+
+  // Follow playback only while the previous active turn is on screen, so scrolling away wins.
+  useEffect(() => {
+    const active = listRef.current?.querySelectorAll('.transcript-turn.active');
+    const next = active?.[active.length - 1];
+    const prev = lastActiveRef.current;
+    if (!next || next === prev) return;
+    lastActiveRef.current = next;
+    if (!prev?.isConnected) return;
+    const rect = prev.getBoundingClientRect();
+    if (rect.bottom <= 0 || rect.top >= window.innerHeight) return;
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    next.scrollIntoView({ block: 'nearest', behavior: reduceMotion ? 'auto' : 'smooth' });
+  }, [currentTimeSec]);
 
   return (
     <section className={hideHeader ? 'transcript-body' : 'transcript-section'} aria-label="Meeting transcript">
@@ -64,8 +130,8 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                 }}
                 title="Copy full transcript"
               >
-                {copied ? <Check size={13} strokeWidth={2} /> : <Copy size={13} strokeWidth={1.75} />}
-                <span>{copied ? 'Copied' : 'Copy'}</span>
+                {copyState === 'copied' ? <Check size={13} strokeWidth={2} /> : <Copy size={13} strokeWidth={1.75} />}
+                <span>{copyState === 'copied' ? 'Copied' : copyState === 'failed' ? 'Copy failed' : 'Copy'}</span>
               </button>
             )}
 
@@ -100,11 +166,11 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
         <div className="transcript-progress-card">
           <div className="transcript-progress-row">
             <span className="transcript-spinner" />
-            <span className="transcript-progress-text">
+            <span className="transcript-progress-text" role="status">
               {progress.detail || 'Transcribing meeting audio…'}
             </span>
             {typeof progress.progressPct === 'number' && (
-              <span className="transcript-progress-pct tabular">{progress.progressPct}%</span>
+              <span className="transcript-progress-pct tabular">{Math.round(progress.progressPct)}%</span>
             )}
           </div>
           {typeof progress.progressPct === 'number' && (
@@ -119,7 +185,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
       )}
 
       {progress?.status === 'error' && (
-        <div className="transcript-error-card">
+        <div className="transcript-error-card" role="alert">
           <div className="transcript-error-msg">
             {progress.error || 'Transcription failed.'}
           </div>
@@ -135,37 +201,14 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
       )}
 
       {!isBusy && transcript && transcript.segments.length > 0 && (
-        <div className="transcript-list">
+        <div className="transcript-list" ref={listRef}>
           {transcript.segments.map((seg) => {
             const isActive =
               currentTimeSec > 0.05 &&
               currentTimeSec >= seg.startSec &&
               currentTimeSec <= seg.endSec + 0.35;
             return (
-              <div
-                key={seg.id}
-                className={`transcript-turn ${isActive ? 'active' : ''}`}
-              >
-                <div className="transcript-turn-meta">
-                  <span
-                    className={`speaker-label ${seg.speaker === 'them' ? 'them' : 'you'}`}
-                  >
-                    {seg.speaker === 'you' ? 'You' : 'Them'}
-                  </span>
-                  <button
-                    type="button"
-                    className="turn-timestamp tabular"
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      onSeekTo(seg.startSec);
-                    }}
-                    title={`Jump to ${formatClock(seg.startSec)}`}
-                  >
-                    {formatClock(seg.startSec)}
-                  </button>
-                </div>
-                <p className="transcript-turn-text">{seg.text}</p>
-              </div>
+              <TranscriptTurn key={seg.id} seg={seg} isActive={isActive} onSeekTo={seekTo} />
             );
           })}
         </div>
@@ -182,7 +225,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
 
       {!isBusy && !transcript && progress?.status !== 'error' && (
         <div className="transcript-empty-card">
-          <div className="future-title">Full Hinglish &amp; English transcript ready</div>
+          <div className="future-title">No transcript yet</div>
           <p className="future-sub">
             Separates your mic (<strong>You</strong>) from meeting audio (<strong>Them</strong>)
             locally on Apple Silicon. Click <strong>Transcribe</strong> to run now.

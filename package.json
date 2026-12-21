@@ -11,6 +11,7 @@
     "build": "npm run build:native && npm run build:electron && npm run build:renderer",
     "setup:rumble": "bash scripts/setup-rumble-env.sh",
     "package:mac": "bash scripts/package-mac.sh",
+    "package:dmg": "bash scripts/build-dmg.sh",
     "install:app": "bash scripts/package-mac.sh --install",
     "dev": "npm run build:native && npm run build:electron && concurrently -k \"vite --port 5179\" \"wait-on http://localhost:5179 && ELECTRON_DEV_URL=http://localhost:5179 electron .\"",
     "start": "npm run build && electron .",

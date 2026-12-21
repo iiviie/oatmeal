@@ -4,10 +4,14 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="Oatmeal"
 BUNDLE_ID="com.oatmeal.app"
-OUT_ROOT="$ROOT_DIR/release"
+OUT_ROOT="${OATMEAL_OUT_DIR:-$ROOT_DIR/release}"
+mkdir -p "$OUT_ROOT"
+OUT_ROOT="$(cd "$OUT_ROOT" && pwd)"
 APP_BUNDLE="$OUT_ROOT/${APP_NAME}.app"
 INSTALL_DEST="/Applications/${APP_NAME}.app"
 VERSION="$(node -p 'require(process.argv[1]).version' "$ROOT_DIR/package.json")"
+# Always rises with the version; LaunchServices prefers the copy with the highest build number.
+BUILD_NUMBER="$(node -p 'const [a, b, c] = process.argv[1].split("-")[0].split(".").map(Number); a * 10000 + b * 100 + c' "$VERSION")"
 
 process_running() {
   local line
@@ -67,6 +71,13 @@ for required in \
   fi
 done
 
+HELPER_ARCH="$(lipo -archs "$ROOT_DIR/native/bin/oatmeal-helper")"
+ELECTRON_ARCH="$(lipo -archs "$ELECTRON_APP/Contents/MacOS/Electron")"
+if [ "$HELPER_ARCH" != "$ELECTRON_ARCH" ]; then
+  echo "Error: the helper is $HELPER_ARCH but Electron is $ELECTRON_ARCH. Use a Node.js build that matches your Mac." >&2
+  exit 1
+fi
+
 echo "==> Generating macOS .icns app icon..."
 ICON_WORK="$OUT_ROOT/icon-build"
 ICONSET="$ICON_WORK/Oatmeal.iconset"
@@ -98,7 +109,7 @@ PLIST="$APP_BUNDLE/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID" "$PLIST"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIconFile Oatmeal.icns" "$PLIST"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$PLIST"
-/usr/libexec/PlistBuddy -c "Set :CFBundleVersion 2" "$PLIST"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$PLIST"
 
 # macOS privacy descriptions for TCC prompts
 set_plist_string() {
@@ -108,6 +119,7 @@ set_plist_string() {
     || /usr/libexec/PlistBuddy -c "Add :$key string \"$val\"" "$PLIST"
 }
 
+set_plist_string "LSMinimumSystemVersion" "14.2"
 set_plist_string "NSMicrophoneUsageDescription" "Oatmeal needs Microphone access to record your voice during meetings."
 set_plist_string "NSAudioCaptureUsageDescription" "Oatmeal captures system audio locally so you can hear everyone in your meetings."
 set_plist_string "NSAppleEventsUsageDescription" "Oatmeal reads active Google Meet tab URLs and titles in your browser to automatically start and stop recordings."
@@ -125,18 +137,57 @@ cp "$ROOT_DIR/native/bin/oatmeal-helper" "$APP_BUNDLE/Contents/Resources/native/
 cp "$ROOT_DIR/native/rumble_transcribe.py" "$APP_BUNDLE/Contents/Resources/native/rumble_transcribe.py"
 chmod +x "$APP_BUNDLE/Contents/Resources/native/oatmeal-helper" "$APP_BUNDLE/Contents/Resources/native/rumble_transcribe.py"
 
+# Third-party notices that must travel with the binaries; the project's own licence too, once there is one.
+LICENSES="$APP_BUNDLE/Contents/Resources/licenses"
+mkdir -p "$LICENSES"
+cp "$ROOT_DIR/node_modules/electron/dist/LICENSE" "$LICENSES/Electron-LICENSE.txt"
+cp "$ROOT_DIR/node_modules/electron/dist/LICENSES.chromium.html" "$LICENSES/Chromium-LICENSES.html"
+for pkg in react react-dom scheduler lucide-react; do
+  if [ -f "$ROOT_DIR/node_modules/$pkg/LICENSE" ]; then
+    cp "$ROOT_DIR/node_modules/$pkg/LICENSE" "$LICENSES/$pkg-LICENSE.txt"
+  fi
+done
+if [ -f "$ROOT_DIR/LICENSE" ]; then
+  cp "$ROOT_DIR/LICENSE" "$LICENSES/Oatmeal-LICENSE.txt"
+fi
+
+# OATMEAL_SIGN_IDENTITY: a certificate name or SHA-1, or "-" for ad-hoc.
 SIGN_IDENTITY="${OATMEAL_SIGN_IDENTITY:-}"
 if [ -z "$SIGN_IDENTITY" ]; then
   SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk '/Apple Development:|Developer ID Application:/ {print $2; exit}' || true)"
 fi
 
-if [ -n "$SIGN_IDENTITY" ]; then
-  echo "==> Signing Oatmeal.app with persistent identity: $SIGN_IDENTITY"
-  codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
+SIGN_ARGS=(--force)
+if [ -z "$SIGN_IDENTITY" ] || [ "$SIGN_IDENTITY" = "-" ]; then
+  SIGN_IDENTITY="-"
+  echo "==> Signing Oatmeal.app (ad-hoc: macOS may ask for permissions again after each rebuild)..."
+elif security find-identity -v -p codesigning | grep -F -- "$SIGN_IDENTITY" | grep -q "Developer ID Application:"; then
+  echo "==> Signing Oatmeal.app with a Developer ID certificate and hardened runtime..."
+  SIGN_ARGS+=(--options runtime --timestamp)
 else
-  echo "==> Signing Oatmeal.app (ad-hoc — set OATMEAL_SIGN_IDENTITY for persistent TCC permissions)..."
-  codesign --force --deep --sign - "$APP_BUNDLE"
+  echo "==> Signing Oatmeal.app with a local development certificate..."
 fi
+
+sign() {
+  codesign "${SIGN_ARGS[@]}" --sign "$SIGN_IDENTITY" "$@"
+}
+
+# Inside-out: --deep would give every nested binary the app's options and miss code in Resources.
+ENTITLEMENTS="$ROOT_DIR/scripts/entitlements"
+FRAMEWORKS="$APP_BUNDLE/Contents/Frameworks"
+while IFS= read -r -d '' lib; do
+  sign "$lib"
+done < <(find "$FRAMEWORKS" -type f -name '*.dylib' -print0)
+sign "$FRAMEWORKS/Electron Framework.framework/Versions/A/Helpers/chrome_crashpad_handler"
+sign "$FRAMEWORKS/Squirrel.framework/Versions/A/Resources/ShipIt"
+for framework in "$FRAMEWORKS"/*.framework; do
+  sign "$framework"
+done
+for helper in "$FRAMEWORKS"/*.app; do
+  sign --entitlements "$ENTITLEMENTS/electron-helper.plist" "$helper"
+done
+sign --entitlements "$ENTITLEMENTS/native-helper.plist" "$APP_BUNDLE/Contents/Resources/native/oatmeal-helper"
+sign --entitlements "$ENTITLEMENTS/app.plist" "$APP_BUNDLE"
 codesign --verify --deep --strict "$APP_BUNDLE"
 
 rm -rf "$ICON_WORK"

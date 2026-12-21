@@ -8,3 +8,7 @@ native/bin/
 .DS_Store
 recordings/
 coverage/
+__pycache__/
+*.tsbuildinfo
+.env
+.env.*

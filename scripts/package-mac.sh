@@ -146,7 +146,13 @@ if [ "${1:-}" = "--install" ]; then
   echo "==> Installing to $INSTALL_DEST..."
   STAGED="/Applications/.${APP_NAME}.new.$$"
   PREVIOUS="/Applications/.${APP_NAME}.old.$$"
-  trap 'rm -rf "$STAGED"' EXIT
+  cleanup_install() {
+    if [ ! -e "$INSTALL_DEST" ] && [ -e "$PREVIOUS" ]; then
+      mv "$PREVIOUS" "$INSTALL_DEST"
+    fi
+    rm -rf "$STAGED"
+  }
+  trap cleanup_install EXIT
   ditto "$APP_BUNDLE" "$STAGED"
 
   refuse_if_busy "$INSTALL_DEST"
@@ -169,10 +175,7 @@ if [ "${1:-}" = "--install" ]; then
     mv "$INSTALL_DEST" "$PREVIOUS"
   fi
   if ! mv "$STAGED" "$INSTALL_DEST"; then
-    if [ -e "$PREVIOUS" ]; then
-      mv "$PREVIOUS" "$INSTALL_DEST"
-    fi
-    echo "Error: could not install the new app; the previous one was put back." >&2
+    echo "Error: could not install the new app; putting the previous one back." >&2
     exit 1
   fi
   rm -rf "$PREVIOUS" || echo "Warning: could not remove $PREVIOUS" >&2

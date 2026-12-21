@@ -13,7 +13,7 @@ A calm, local-first macOS meeting recorder & transcriber inspired by Granola —
 - **Full Dual-Stem Audio Recording (No Virtual Audio Driver Needed):**
   - Captures **System Audio** (`system.wav`, 48 kHz stereo PCM) via macOS 14.2+ **CoreAudio Process Tap** (`AudioHardwareCreateProcessTap`).
   - Simultaneously captures **Microphone** (`mic.wav`, 48 kHz PCM) via `AVAudioEngine`.
-  - Produces a balanced full-meeting mix (`mixed.wav`) and multi-stem waveform peaks (`peaks.json`) in `~/Oatmeal/`.
+  - Produces a balanced full-meeting mix (`mixed.wav`) and multi-stem waveform peaks (`peaks.json`) in `~/Documents/Oatmeal/` (the folder can be changed in Settings).
 - **Speaker Recognition (`You` vs `Them`) & Hinglish Transcription:**
   - Transcribes `mic.wav` as **You** and `system.wav` as **Them**, filters out speaker-to-mic bleed duplicates when not using headphones, and merges into a clickable, audio-synced transcript.
   - **Rumble-2-Flash (MLX, default):** 0.5B Apache 2.0 model running natively on Apple Silicon Metal GPU (`~25–34×` realtime, ~624 MB RAM) with pause-based speech-turn chunking for accurate clickable timestamps and strong Hindi + English (`Hinglish`) code-switching.
@@ -23,16 +23,18 @@ A calm, local-first macOS meeting recorder & transcriber inspired by Granola —
 ## Requirements
 
 - **macOS 14.2+** (Apple Silicon recommended; tested on Apple M1 Pro / macOS 15 Sequoia)
-- **Homebrew tools:** `brew install whisper-cpp ffmpeg`
+- **Homebrew tools:** `brew install ffmpeg uv` (`uv` sets up the default Rumble model), plus `brew install whisper-cpp` if you want the Whisper fallback
 - **Swift toolchain** (`xcode-select --install`) and **Node.js 20+**
 
 ## Build & Install to `/Applications/Oatmeal.app`
 
 ```bash
 npm install
-bash scripts/ensure-electron.sh
+npm run setup:rumble   # once: Python 3.12 + MLX runtime for the default transcription model
 npm run install:app
 ```
+
+`install:app` quits a running Oatmeal before replacing it, and refuses to run while Oatmeal is recording or transcribing. It signs with your Apple Development or Developer ID certificate if you have one (or `OATMEAL_SIGN_IDENTITY`). Without one it signs ad-hoc, and macOS may ask for the permissions again after each rebuild.
 
 Then open **Raycast** or **Spotlight** and type **Oatmeal** to launch it.
 
@@ -41,6 +43,14 @@ For local development with hot reload:
 ```bash
 npm run dev
 ```
+
+### Meeting Notes (Optional)
+
+After transcription, Oatmeal can write Markdown notes with a tool you choose in **Settings → Notes**:
+
+- **Codex** or **Claude**: uses the `codex` or `claude` command-line tool, which must already be installed and signed in. The transcript is sent to that tool's provider.
+- **Webhook**: sends the meeting to your URL, which can reply with `{"markdown": "..."}`.
+- **Off**: no notes are generated.
 
 ### Testing the 5-Second Auto-Record Alert
 

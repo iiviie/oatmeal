@@ -90,7 +90,13 @@ function endsInWholeChunks(fd: number, start: number, size: number): boolean {
 export function inspectWav(filePath: string, repair = false): number {
   let fd: number | null = null;
   try {
-    fd = fs.openSync(filePath, repair ? 'r+' : 'r');
+    try {
+      fd = fs.openSync(filePath, repair ? 'r+' : 'r');
+    } catch {
+      // A read-only file must still count as audio
+      repair = false;
+      fd = fs.openSync(filePath, 'r');
+    }
     const size = fs.fstatSync(fd).size;
     const head = Buffer.alloc(Math.min(size, 65536));
     fs.readSync(fd, head, 0, head.length, 0);

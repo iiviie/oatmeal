@@ -38,6 +38,12 @@ describe('WAV header repair', () => {
     expect(fs.readFileSync(p).equals(before)).toBe(true);
   });
 
+  it('still counts audio in a read-only file', () => {
+    const p = wav(32000, Buffer.alloc(32000, 1));
+    fs.chmodSync(p, 0o444);
+    expect(inspectWav(p, true)).toBe(1);
+  });
+
   it('still repairs zero and stale sizes', () => {
     for (const stale of [0, 32000]) {
       const p = wav(stale, Buffer.alloc(64000, 1));

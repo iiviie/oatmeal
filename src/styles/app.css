@@ -523,6 +523,14 @@
   font-size: 13px;
 }
 
+.confirm .btn:not(.danger) {
+  background: var(--fill-strong);
+}
+
+.confirm .btn:not(.danger):hover {
+  background: var(--fill-stronger);
+}
+
 .confirm-actions {
   margin-top: 12px;
   display: flex;
@@ -722,6 +730,7 @@
   position: relative;
   display: grid;
   grid-template-columns: 60px minmax(0, 1fr) 48px;
+  align-items: baseline;
   margin: 0 -12px;
   padding: 4px 12px;
   border-radius: var(--radius);
@@ -809,7 +818,6 @@
 
 .turn-timestamp {
   justify-self: end;
-  align-self: start;
   height: 24px;
   font-size: 12px;
   color: var(--ink-2);
@@ -828,6 +836,11 @@
 }
 
 /* ── Notes ───────────────────────────────────────────────────── */
+.notes-article,
+[aria-label='Meeting transcript'] {
+  animation: settle 180ms var(--ease);
+}
+
 .notes-article {
   font-size: 15px;
   line-height: 24px;
@@ -1006,6 +1019,8 @@
   justify-content: flex-end;
   gap: 8px;
   background: var(--bg-canvas);
+  /* Hides the text between here and the player */
+  box-shadow: 0 40px 0 var(--bg-canvas);
 }
 
 .notes-editor-warning {
@@ -1075,7 +1090,6 @@
 }
 
 .player-time.end {
-  color: var(--ink-3);
   text-align: right;
 }
 
@@ -1205,6 +1219,11 @@
 .meter-label {
   width: 60px;
   color: var(--ink-2);
+}
+
+/* Your voice is blue here and in the transcript */
+.meter-row:nth-child(2) .meter-fill {
+  background: var(--ink-2);
 }
 
 /* Level bars, drawn like the player's waveform */
@@ -1390,7 +1409,7 @@
 .settings-sheet {
   width: 500px;
   max-width: 100%;
-  min-height: 420px;
+  min-height: 392px;
   max-height: 100%;
   display: flex;
   flex-direction: column;
@@ -1477,6 +1496,11 @@
   :root {
     --sidebar-w: 216px;
     --gutter: 28px;
+  }
+
+  .transcript-turn {
+    margin-inline: -8px;
+    padding-inline: 8px;
   }
 
   .player .column {

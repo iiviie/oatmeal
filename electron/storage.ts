@@ -1,6 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import crypto from 'crypto';
 import {
   AppSettings,
   MeetingNotes,
@@ -41,12 +42,103 @@ export function getDefaultSettings(): AppSettings {
 export function slugify(text: string): string {
   return (
     text
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 36) || 'meeting'
+      .replace(/^-+/, '')
+      .slice(0, 36)
+      .replace(/-+$/, '') || 'meeting'
   );
 }
+
+/** Write via a temp file + rename so a crash or full disk never leaves a half-written file. */
+export function writeFileAtomic(filePath: string, data: string, mode = 0o644): void {
+  const tmpPath = `${filePath}.${process.pid}.tmp`;
+  try {
+    const fd = fs.openSync(tmpPath, 'w', mode);
+    try {
+      fs.writeFileSync(fd, data, 'utf-8');
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    fs.rmSync(tmpPath, { force: true });
+    throw err;
+  }
+}
+
+/**
+ * Seconds of audio actually on disk (0 if none). With `repair`, header sizes left stale by
+ * a killed writer are corrected so players can read the whole file.
+ */
+export function inspectWav(filePath: string, repair = false): number {
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(filePath, repair ? 'r+' : 'r');
+    const size = fs.fstatSync(fd).size;
+    const head = Buffer.alloc(Math.min(size, 65536));
+    fs.readSync(fd, head, 0, head.length, 0);
+    if (head.toString('latin1', 0, 4) !== 'RIFF' || head.toString('latin1', 8, 12) !== 'WAVE') return 0;
+    let byteRate = 0;
+    let offset = 12;
+    while (offset + 8 <= head.length) {
+      const chunkId = head.toString('latin1', offset, offset + 4);
+      const chunkSize = head.readUInt32LE(offset + 4);
+      if (chunkId === 'fmt ' && offset + 20 <= head.length) byteRate = head.readUInt32LE(offset + 16);
+      if (chunkId === 'data') {
+        const dataBytes = size - offset - 8;
+        if (repair && dataBytes > 0 && chunkSize !== dataBytes && size - 8 <= 0xffffffff) {
+          const len = Buffer.alloc(4);
+          len.writeUInt32LE(dataBytes);
+          fs.writeSync(fd, len, 0, 4, offset + 4);
+          len.writeUInt32LE(size - 8);
+          fs.writeSync(fd, len, 0, 4, 4);
+        }
+        return byteRate > 0 ? dataBytes / byteRate : 0;
+      }
+      offset += 8 + chunkSize + (chunkSize % 2);
+    }
+  } catch {
+    // missing or unreadable
+  } finally {
+    if (fd !== null) fs.closeSync(fd);
+  }
+  return 0;
+}
+
+export interface SalvagedAudio {
+  durationSec: number;
+  hasSystem: boolean;
+  hasMic: boolean;
+  hasMixed: boolean;
+}
+
+/** Work out what an interrupted recording left behind and make the raw stems playable. */
+export function salvageAudio(folderPath: string): SalvagedAudio {
+  const systemSec = inspectWav(path.join(folderPath, 'system.wav'), true);
+  const micSec = inspectWav(path.join(folderPath, 'mic.wav'), true);
+  const mixedPath = path.join(folderPath, 'mixed.wav');
+  const stemSec = Math.max(systemSec, micSec);
+  let mixedSec = inspectWav(mixedPath, true);
+  // A mix shorter than its stems was cut off mid-write; the stems hold the full audio.
+  if (stemSec > 0 && mixedSec < stemSec - 1) {
+    fs.rmSync(mixedPath, { force: true });
+    mixedSec = 0;
+  }
+  return {
+    durationSec: Math.max(stemSec, mixedSec),
+    hasSystem: systemSec > 0,
+    hasMic: micSec > 0,
+    hasMixed: mixedSec > 0,
+  };
+}
+
+const FOLDER_PATTERN = /^(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})-(\d{2})_(.*)$/;
+const DRAFT_FILE = 'recording.json';
+const RECOVERY_IDLE_MS = 15_000;
 
 export function formatFolderTimestamp(ts: number): string {
   const d = new Date(ts);
@@ -59,12 +151,22 @@ export function formatFolderTimestamp(ts: number): string {
 export class LocalStorage {
   private readonly settingsPath: string;
   private settings: AppSettings;
+  // Set when the chosen folder (e.g. an unplugged drive) can't be used this session.
+  private unavailableDir: string | null = null;
+  private readonly sessionFolders = new Set<string>();
 
   constructor(userDataDir: string) {
     fs.mkdirSync(userDataDir, { recursive: true });
     this.settingsPath = path.join(userDataDir, 'settings.json');
     this.settings = this.loadSettings();
-    fs.mkdirSync(this.settings.recordingsDir, { recursive: true });
+    try {
+      fs.mkdirSync(this.settings.recordingsDir, { recursive: true });
+    } catch (err) {
+      console.error('Recordings folder unavailable, using the default:', err);
+      this.unavailableDir = this.settings.recordingsDir;
+      this.settings.recordingsDir = getDefaultRecordingsDir();
+      fs.mkdirSync(this.settings.recordingsDir, { recursive: true });
+    }
   }
 
   private loadSettings(): AppSettings {
@@ -72,7 +174,15 @@ export class LocalStorage {
     try {
       if (fs.existsSync(this.settingsPath)) {
         const parsed = JSON.parse(fs.readFileSync(this.settingsPath, 'utf-8'));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('settings.json is not an object');
+        }
+        const known = defaults as unknown as Record<string, unknown>;
+        for (const key of Object.keys(known)) {
+          if (key in parsed && typeof parsed[key] !== typeof known[key]) delete parsed[key];
+        }
         const merged: AppSettings = { ...defaults, ...parsed };
+        if (!path.isAbsolute(merged.recordingsDir)) merged.recordingsDir = defaults.recordingsDir;
         // Avoid collision with ~/oatmeal source repo on case-insensitive macOS APFS
         if (
           merged.recordingsDir &&
@@ -86,7 +196,7 @@ export class LocalStorage {
           merged.transcriptionProvider = 'local-rumble';
           merged.rumbleDefaultApplied = true;
           try {
-            fs.writeFileSync(this.settingsPath, JSON.stringify(merged, null, 2));
+            writeFileAtomic(this.settingsPath, JSON.stringify(merged, null, 2), 0o600);
           } catch {
             // ignore
           }
@@ -94,7 +204,12 @@ export class LocalStorage {
         return merged;
       }
     } catch {
-      // ignore corrupted settings and reset to defaults
+      // Fall back to defaults, but keep the unreadable file so nothing is lost for good
+      try {
+        fs.copyFileSync(this.settingsPath, `${this.settingsPath}.corrupt`);
+      } catch {
+        // ignore
+      }
     }
     return defaults;
   }
@@ -104,9 +219,13 @@ export class LocalStorage {
   }
 
   public updateSettings(patch: Partial<AppSettings>): AppSettings {
-    this.settings = { ...this.settings, ...patch };
-    fs.mkdirSync(this.settings.recordingsDir, { recursive: true });
-    fs.writeFileSync(this.settingsPath, JSON.stringify(this.settings, null, 2));
+    const next = { ...this.settings, ...patch };
+    fs.mkdirSync(next.recordingsDir, { recursive: true });
+    const unavailableDir = patch.recordingsDir ? null : this.unavailableDir;
+    const persisted = unavailableDir ? { ...next, recordingsDir: unavailableDir } : next;
+    writeFileAtomic(this.settingsPath, JSON.stringify(persisted, null, 2), 0o600);
+    this.settings = next;
+    this.unavailableDir = unavailableDir;
     return this.getSettings();
   }
 
@@ -115,7 +234,14 @@ export class LocalStorage {
     fs.mkdirSync(base, { recursive: true });
     const folderName = `${formatFolderTimestamp(startedAt)}_${slugify(title)}_${id.slice(0, 6)}`;
     const folderPath = path.join(base, folderName);
+    this.sessionFolders.add(folderPath);
     fs.mkdirSync(folderPath, { recursive: true });
+    try {
+      // Lets a recording interrupted by a crash keep its id and title when recovered
+      writeFileAtomic(path.join(folderPath, DRAFT_FILE), JSON.stringify({ id, title, startedAt }));
+    } catch {
+      // the folder name is enough to recover from
+    }
     return folderPath;
   }
 
@@ -140,14 +266,15 @@ export class LocalStorage {
 
   public saveRecording(record: RecordingRecord): void {
     const metaPath = path.join(record.folderPath, 'meta.json');
-    fs.writeFileSync(metaPath, JSON.stringify(record, null, 2));
+    writeFileAtomic(metaPath, JSON.stringify(record, null, 2));
+    fs.rmSync(path.join(record.folderPath, DRAFT_FILE), { force: true });
   }
 
   public saveTranscript(id: string, transcript: TranscriptData): RecordingRecord | null {
     const record = this.findRecordingById(id);
     if (!record) return null;
     const transcriptPath = path.join(record.folderPath, 'transcript.json');
-    fs.writeFileSync(transcriptPath, JSON.stringify(transcript, null, 2));
+    writeFileAtomic(transcriptPath, JSON.stringify(transcript, null, 2));
     record.transcript = transcript;
     record.files.transcript = transcriptPath;
     this.saveRecording(record);
@@ -178,8 +305,8 @@ export class LocalStorage {
       updatedAt: Date.now(),
       generatedBy: generatedBy ?? existingGen,
     };
-    fs.writeFileSync(notesMdPath, markdown, 'utf-8');
-    fs.writeFileSync(notesJsonPath, JSON.stringify(notes, null, 2), 'utf-8');
+    writeFileAtomic(notesMdPath, markdown);
+    writeFileAtomic(notesJsonPath, JSON.stringify(notes, null, 2));
     record.notes = notes;
     record.files.notes = notesMdPath;
     this.saveRecording(record);
@@ -216,19 +343,82 @@ export class LocalStorage {
     return undefined;
   }
 
+  private readMeta(folderPath: string): RecordingRecord | null {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(path.join(folderPath, 'meta.json'), 'utf-8'));
+      if (parsed && typeof parsed.id === 'string' && Number.isFinite(parsed.startedAt)) {
+        return parsed as RecordingRecord;
+      }
+    } catch {
+      // missing or corrupt
+    }
+    return null;
+  }
+
+  /** Rebuild meta.json for a folder that has audio but no usable metadata. */
+  private recoverRecording(folderPath: string): RecordingRecord | null {
+    const match = FOLDER_PATTERN.exec(path.basename(folderPath));
+    if (!match || this.sessionFolders.has(folderPath)) return null;
+
+    // Another process may still be writing or mixing this one
+    const lastWrite = Math.max(
+      ...fs.readdirSync(folderPath).map((name) => fs.statSync(path.join(folderPath, name)).mtimeMs),
+      0
+    );
+    if (Date.now() - lastWrite < RECOVERY_IDLE_MS) return null;
+
+    const audio = salvageAudio(folderPath);
+    if (!audio.hasMixed && !audio.hasSystem && !audio.hasMic) return null;
+
+    const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number);
+    const slug = match[7].replace(/_[^_]*$/, '').replace(/-/g, ' ').trim();
+    let draft: { id?: unknown; title?: unknown; startedAt?: unknown } = {};
+    try {
+      draft = JSON.parse(fs.readFileSync(path.join(folderPath, DRAFT_FILE), 'utf-8')) ?? {};
+    } catch {
+      // older or damaged folder: use its name
+    }
+    const startedAt =
+      typeof draft.startedAt === 'number'
+        ? draft.startedAt
+        : new Date(year, month - 1, day, hour, minute, second).getTime();
+    const metaPath = path.join(folderPath, 'meta.json');
+    if (fs.existsSync(metaPath)) fs.copyFileSync(metaPath, `${metaPath}.corrupt`);
+
+    const record: RecordingRecord = {
+      id: typeof draft.id === 'string' ? draft.id : crypto.randomUUID(),
+      title:
+        typeof draft.title === 'string' && draft.title
+          ? draft.title
+          : slug.charAt(0).toUpperCase() + slug.slice(1) || 'Recovered recording',
+      source: 'manual',
+      startedAt,
+      endedAt: startedAt + Math.round(audio.durationSec * 1000),
+      durationSec: Math.max(0.5, audio.durationSec),
+      folderPath,
+      files: {},
+      peaks: this.loadPeaks(folderPath),
+    };
+    this.saveRecording(record);
+    return record;
+  }
+
   public listRecordings(): RecordingRecord[] {
     const base = this.settings.recordingsDir;
-    if (!fs.existsSync(base)) return [];
-    const entries = fs.readdirSync(base, { withFileTypes: true });
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(base, { withFileTypes: true });
+    } catch {
+      return [];
+    }
     const records: RecordingRecord[] = [];
 
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
       const folderPath = path.join(base, entry.name);
-      const metaPath = path.join(folderPath, 'meta.json');
-      if (!fs.existsSync(metaPath)) continue;
       try {
-        const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as RecordingRecord;
+        const parsed = this.readMeta(folderPath) ?? this.recoverRecording(folderPath);
+        if (!parsed) continue;
         // Refresh absolute paths & peaks in case folder moved or peaks exist
         const mixedPath = path.join(folderPath, 'mixed.wav');
         const systemPath = path.join(folderPath, 'system.wav');
@@ -246,7 +436,7 @@ export class LocalStorage {
           transcript: fs.existsSync(transcriptPath) ? transcriptPath : undefined,
           notes: fs.existsSync(notesMdPath) ? notesMdPath : undefined,
         };
-        if (!parsed.peaks || !Array.isArray(parsed.peaks.all)) {
+        if (!parsed.peaks || !Array.isArray(parsed.peaks.all) || parsed.peaks.all.length === 0) {
           parsed.peaks = this.loadPeaks(folderPath);
         }
         if (!parsed.transcript) {
@@ -264,7 +454,7 @@ export class LocalStorage {
   }
 
   public renameRecording(id: string, newTitle: string): RecordingRecord | null {
-    const trimmed = newTitle.trim() || 'Untitled meeting';
+    const trimmed = newTitle.replace(/\s+/g, ' ').trim() || 'Untitled meeting';
     const all = this.listRecordings();
     const target = all.find((r) => r.id === id);
     if (!target) return null;

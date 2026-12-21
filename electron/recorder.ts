@@ -2,6 +2,7 @@ import { ChildProcess, spawn } from 'child_process';
 import { EventEmitter } from 'events';
 import readline from 'readline';
 import { AudioLevels } from '../shared/types';
+import { salvageAudio } from './storage';
 
 export interface RecorderStartInfo {
   micActive: boolean;
@@ -22,6 +23,7 @@ export class NativeRecorder extends EventEmitter {
   private proc: ChildProcess | null = null;
   private stopPromise: Promise<RecorderStopResult> | null = null;
   private resolvedStop: ((res: RecorderStopResult) => void) | null = null;
+  private lastResult: RecorderStopResult | null = null;
   private startTime = 0;
   private outDir = '';
   private warnings: string[] = [];
@@ -46,14 +48,19 @@ export class NativeRecorder extends EventEmitter {
     this.outDir = outDir;
     this.startTime = Date.now();
     this.warnings = [];
+    this.lastResult = null;
+    this.stopPromise = null;
 
     return new Promise<RecorderStartInfo>((resolve, reject) => {
       let settled = false;
+      let started = false;
 
       const child = spawn(this.helperBinaryPath, ['record', '--out-dir', outDir], {
         stdio: ['pipe', 'pipe', 'pipe'],
       });
       this.proc = child;
+      // An EPIPE from a dead helper would otherwise crash the whole app
+      child.stdin.on('error', () => {});
 
       const rl = readline.createInterface({ input: child.stdout });
 
@@ -69,6 +76,7 @@ export class NativeRecorder extends EventEmitter {
 
         if (msg.type === 'started' && !settled) {
           settled = true;
+          started = true;
           resolve({
             micActive: Boolean(msg.micActive),
             systemActive: Boolean(msg.systemActive),
@@ -96,10 +104,7 @@ export class NativeRecorder extends EventEmitter {
             hasMixed: Boolean(msg.hasMixed),
             outDir: String(msg.outDir || this.outDir),
           };
-          if (this.resolvedStop) {
-            this.resolvedStop(res);
-            this.resolvedStop = null;
-          }
+          this.lastResult = res;
         } else if (msg.type === 'error' && !settled) {
           settled = true;
           reject(new Error(String(msg.message || 'Recorder failed to start')));
@@ -117,16 +122,7 @@ export class NativeRecorder extends EventEmitter {
           settled = true;
           reject(err);
         }
-        if (this.resolvedStop) {
-          this.resolvedStop({
-            durationSec: (Date.now() - this.startTime) / 1000,
-            hasSystem: false,
-            hasMic: false,
-            hasMixed: false,
-            outDir: this.outDir,
-          });
-          this.resolvedStop = null;
-        }
+        this.finishStop();
       });
 
       child.on('close', () => {
@@ -135,23 +131,32 @@ export class NativeRecorder extends EventEmitter {
           settled = true;
           reject(new Error('Native recorder exited before starting'));
         }
-        if (this.resolvedStop) {
-          this.resolvedStop({
-            durationSec: (Date.now() - this.startTime) / 1000,
-            hasSystem: false,
-            hasMic: false,
-            hasMixed: false,
-            outDir: this.outDir,
-          });
-          this.resolvedStop = null;
-        }
+        const unexpected = started && !this.stopPromise;
+        this.finishStop();
         this.stopPromise = null;
+        if (unexpected) this.emit('unexpected-exit');
       });
     });
   }
 
+  /** The helper's own result, or whatever audio it left on disk if it died before reporting. */
+  private getResult(): RecorderStopResult {
+    if (!this.lastResult) {
+      this.lastResult = { ...salvageAudio(this.outDir), outDir: this.outDir };
+    }
+    return this.lastResult;
+  }
+
+  private finishStop(): void {
+    const resolve = this.resolvedStop;
+    this.resolvedStop = null;
+    resolve?.(this.getResult());
+  }
+
   public stop(): Promise<RecorderStopResult> {
     if (!this.proc) {
+      // The helper died mid-recording: report what it saved so it isn't discarded as empty
+      if (this.outDir) return Promise.resolve(this.getResult());
       return Promise.resolve({
         durationSec: 0,
         hasSystem: false,
@@ -173,14 +178,18 @@ export class NativeRecorder extends EventEmitter {
         child.kill('SIGTERM');
       }
 
-      // Safety fallback in case helper takes too long to finalize
+      // Mixing time grows with length, and SIGTERM aborts the mix, so allow long meetings longer
+      const elapsedMs = Date.now() - this.startTime;
+      let forceTimer: NodeJS.Timeout | undefined;
       const killTimer = setTimeout(() => {
-        if (this.proc === child) {
-          child.kill('SIGTERM');
-        }
-      }, 8000);
+        child.kill('SIGTERM');
+        forceTimer = setTimeout(() => child.kill('SIGKILL'), 5000);
+      }, 30_000 + elapsedMs * 0.05);
 
-      child.once('close', () => clearTimeout(killTimer));
+      child.once('close', () => {
+        clearTimeout(killTimer);
+        clearTimeout(forceTimer);
+      });
     });
 
     return this.stopPromise;

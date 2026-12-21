@@ -150,7 +150,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       )}
 
       <div className="sidebar-list">
-        {recordings.length === 0 && (!activeRecording || query.trim()) && showSearch ? (
+        {recordings.length === 0 && !activeRecording && showSearch ? (
           <div className="sidebar-empty" role="status">
             No matches
           </div>
@@ -222,6 +222,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 ))}
               </React.Fragment>
             ))}
+            {recordings.length === 0 && showSearch && (
+              <div className="group-label" role="status">
+                No matches
+              </div>
+            )}
           </>
         )}
       </div>

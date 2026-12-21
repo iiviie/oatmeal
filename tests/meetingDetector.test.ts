@@ -152,7 +152,7 @@ describe('MeetingDetector', () => {
             bundleId: 'com.google.Chrome',
             appName: 'Google Chrome',
             isRunningInput: true,
-            isRunningOutput: false,
+            isRunningOutput: true,
           },
         ],
         windows: [
@@ -277,5 +277,112 @@ describe('MeetingDetector', () => {
     expect(matched).toHaveLength(1);
     expect(matched[0].type).toBe('meeting-started');
     expect(matched[0].meeting.meetingCode).toBe('def-ghij-klm');
+  });
+
+  const chrome = (input: boolean, output: boolean) => ({
+    pid: 1,
+    bundleId: 'com.google.Chrome.helper',
+    appName: 'Google Chrome',
+    isRunningInput: input,
+    isRunningOutput: output,
+  });
+  const slack = (input: boolean, output: boolean) => ({
+    ...chrome(input, output),
+    bundleId: 'com.tinyspeck.slackmacgap.helper',
+    appName: 'Slack',
+  });
+  const tab = (code: string, isActiveTab = true) => ({
+    browser: 'Google Chrome',
+    bundleId: 'com.google.Chrome',
+    url: `https://meet.google.com/${code}`,
+    meetingCode: code,
+    title: code,
+    isActiveTab,
+  });
+  const run = (
+    d: MeetingDetector,
+    ts: number,
+    procs: NativeSnapshot['audioProcesses'],
+    tabs: ReturnType<typeof tab>[] = [],
+    extra?: Partial<NativeSnapshot>
+  ) =>
+    d
+      .evaluate(baseSnapshot(ts, { audioProcesses: procs, ...extra }), tabs)
+      .map((e) => `${e.type}:${e.meeting.meetingKey}`);
+  const A = 'aaa-aaaa-aaa';
+  const B = 'bbb-bbbb-bbb';
+
+  it('does not start at once in the lobby or when only another tab plays sound', () => {
+    const d = new MeetingDetector();
+    expect(run(d, 1000, [chrome(true, false)], [tab(A)])).toEqual([]);
+    expect(run(d, 2000, [chrome(false, true)], [tab(A, false)])).toEqual([]);
+    expect(run(d, 90000, [chrome(false, true)], [tab(A, false)])).toEqual([]);
+    expect(run(d, 91000, [chrome(true, true)], [tab(A)])).toEqual([`meeting-started:meet:${A}`]);
+  });
+
+  it('does not restart a call the user left while other audio keeps playing', () => {
+    const d = new MeetingDetector();
+    run(d, 1000, [chrome(true, true)], [tab(A)]);
+    run(d, 2000, [chrome(false, true)], [tab(A)]);
+    expect(run(d, 23000, [chrome(false, true)], [tab(A)])).toEqual([`meeting-ended:meet:${A}`]);
+    expect(run(d, 24000, [chrome(false, true)], [tab(A)])).toEqual([]);
+    expect(run(d, 90000, [chrome(false, true)], [tab(A)])).toEqual([]);
+  });
+
+  it('keeps the current call when a second Meet tab is fronted, and switches after hanging up', () => {
+    const d = new MeetingDetector();
+    run(d, 1000, [chrome(true, true)], [tab(A)]);
+    const both = [tab(A, false), tab(B)];
+    expect(run(d, 2000, [chrome(true, true)], both)).toEqual([]);
+    expect(run(d, 3000, [chrome(false, true)], both)).toEqual([]);
+    expect(run(d, 4000, [chrome(true, true)], both)).toEqual([
+      `meeting-ended:meet:${A}`,
+      `meeting-started:meet:${B}`,
+    ]);
+  });
+
+  it('survives a tab switch when only window titles are available', () => {
+    const d = new MeetingDetector();
+    const windows = [
+      { ownerName: 'Google Chrome', ownerPid: 1, bundleId: 'com.google.Chrome', title: `Meet - ${A}`, layer: 0 },
+    ];
+    expect(run(d, 1000, [chrome(true, true)], [], { windows })).toHaveLength(1);
+    expect(run(d, 2000, [chrome(true, true)])).toEqual([]);
+    expect(run(d, 60000, [chrome(true, true)])).toEqual([]);
+  });
+
+  it('ignores short Slack voice clips and playback', () => {
+    const d = new MeetingDetector();
+    expect(run(d, 1000, [slack(true, false)])).toEqual([]);
+    expect(run(d, 9000, [slack(true, false)])).toEqual([]);
+    expect(run(d, 10000, [])).toEqual([]);
+    expect(run(d, 11000, [slack(false, true)])).toEqual([]);
+    expect(run(d, 19000, [slack(false, true)])).toEqual([]);
+  });
+
+  it('stays suppressed when a cancelled Meet reconnects, but not much later', () => {
+    const d = new MeetingDetector();
+    const key = `meet:${A}`;
+    run(d, 1000, [chrome(true, true)], [tab(A)]);
+    d.suppress(key);
+    run(d, 2000, []);
+    expect(run(d, 15000, [])).toEqual([`meeting-ended:${key}`]);
+    run(d, 20000, [chrome(true, true)], [tab(A)]);
+    expect(d.isSuppressed(key)).toBe(true);
+    run(d, 21000, []);
+    run(d, 34000, []);
+    run(d, 200000, [chrome(true, true)], [tab(A)]);
+    expect(d.isSuppressed(key)).toBe(false);
+  });
+
+  it('ignores snapshots that arrive out of order', () => {
+    const d = new MeetingDetector();
+    run(d, 5000, []);
+    expect(run(d, 4000, [chrome(true, true)], [tab(A)])).toEqual([]);
+  });
+
+  it('keeps meeting names that merely start with a browser name', () => {
+    expect(formatMeetTitle('Weekly - Architecture review', A)).toBe('Weekly - Architecture review');
+    expect(formatMeetTitle('Google Meet', A)).toBe(`Google Meet (${A})`);
   });
 });

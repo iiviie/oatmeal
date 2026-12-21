@@ -99,14 +99,16 @@ export function createTrayIcon(recording: boolean): NativeImage {
   const size = 36;
   const rgba = new Uint8Array(size * size * 4);
 
-  // Minimal 3-bar audio wave emblem (template monochrome black when idle; crimson dot when recording)
+  // Minimal 3-bar audio wave emblem (template when idle; all red when recording, since a
+  // non-template dark icon disappears on a dark menu bar)
   const bars: [number, number][] = [
     [10, 6.5],
     [18, 11.5],
     [26, 8.0],
   ];
+  const [r, g, b] = recording ? [229, 72, 62] : [0, 0, 0];
   for (const [cx, halfH] of bars) {
-    drawRoundedBar(rgba, size, cx, halfH, 2.2, 26, 25, 24);
+    drawRoundedBar(rgba, size, cx, halfH, 2.2, r, g, b);
   }
 
   if (recording) {
@@ -117,9 +119,11 @@ export function createTrayIcon(recording: boolean): NativeImage {
     for (let y = 0; y < size; y++) {
       for (let x = 0; x < size; x++) {
         const d = Math.hypot(x + 0.5 - dotCx, y + 0.5 - dotCy);
-        if (d <= dotR) {
+        if (d > dotR && d <= dotR + 2) {
+          setPixel(rgba, size, x, y, 0, 0, 0, 0);
+        } else if (d <= dotR) {
           const alpha = Math.round(Math.min(1, Math.max(0, dotR - d + 0.5)) * 255);
-          setPixel(rgba, size, x, y, 201, 59, 50, alpha);
+          setPixel(rgba, size, x, y, r, g, b, alpha);
         }
       }
     }

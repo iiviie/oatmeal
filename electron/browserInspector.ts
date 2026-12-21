@@ -52,14 +52,14 @@ export function extractMeetCodeFromTitle(title: string): string | null {
 export function formatMeetTitle(rawTitle: string, meetingCode?: string): string {
   const cleaned = rawTitle
     .replace(/\s*[-–—]\s*Google Chrome.*$/i, '')
-    .replace(/\s*[-–—]\s*Brave.*$/i, '')
-    .replace(/\s*[-–—]\s*Safari.*$/i, '')
-    .replace(/\s*[-–—]\s*Arc.*$/i, '')
+    .replace(/\s*[-–—]\s*Microsoft.?\s?Edge.*$/i, '')
+    .replace(/\s*[-–—]\s*Brave(?: Browser.*)?$/i, '')
+    .replace(/\s*[-–—]\s*(?:Safari|Arc|Mozilla Firefox)$/i, '')
     .replace(/^Meet\s*[-–—]\s*/i, '')
     .replace(/\s*[-–—]\s*Google Meet$/i, '')
     .trim();
 
-  if (!cleaned || (meetingCode && cleaned.toLowerCase() === meetingCode.toLowerCase())) {
+  if (!cleaned || /^(google )?meet$/i.test(cleaned) || (meetingCode && cleaned.toLowerCase() === meetingCode.toLowerCase())) {
     return meetingCode ? `Google Meet (${meetingCode})` : 'Google Meet';
   }
   return cleaned;
@@ -74,6 +74,7 @@ export function formatMeetTitle(rawTitle: string, meetingCode?: string): string 
 function buildChromiumScript(bundleId: string): string {
   return `
 set outLines to {}
+if application id "${bundleId}" is not running then return ""
 tell application id "${bundleId}"
   repeat with w in windows
     try
@@ -82,11 +83,11 @@ tell application id "${bundleId}"
       set tList to title of every tab of w
       set tabCount to count of uList
       repeat with i from 1 to tabCount
-        set u to item i of uList
+        set u to (item i of uList) as text
         if u contains "meet.google.com/" then
           set ttl to ""
           try
-            set ttl to item i of tList
+            set ttl to (item i of tList) as text
           end try
           set isAct to (i is activeIdx)
           set end of outLines to u & "|||" & ttl & "|||" & (isAct as text)
@@ -103,6 +104,7 @@ return outLines as text
 function buildSafariScript(): string {
   return `
 set outLines to {}
+if application id "com.apple.Safari" is not running then return ""
 tell application id "com.apple.Safari"
   repeat with w in windows
     try
@@ -114,11 +116,11 @@ tell application id "com.apple.Safari"
       set tList to name of every tab of w
       set tabCount to count of uList
       repeat with i from 1 to tabCount
-        set u to item i of uList
+        set u to (item i of uList) as text
         if u contains "meet.google.com/" then
           set ttl to ""
           try
-            set ttl to item i of tList
+            set ttl to (item i of tList) as text
           end try
           set isAct to (u is curUrl)
           set end of outLines to u & "|||" & ttl & "|||" & (isAct as text)
@@ -133,7 +135,12 @@ return outLines as text
 }
 
 // Track per-browser Automation denial (-1743) so we don't spam macOS prompts
-const deniedBrowsers = new Set<string>();
+const deniedBrowsers = new Map<string, number>();
+const DENIED_RETRY_MS = 30000;
+
+// A busy browser can miss one check; its last known tabs stay valid for a short while
+const lastGoodTabs = new Map<string, { ts: number; tabs: BrowserMeetTab[] }>();
+const STALE_TABS_MS = 30000;
 
 export function resetBrowserDenials(): void {
   deniedBrowsers.clear();
@@ -156,7 +163,8 @@ export async function inspectBrowsersForMeet(
 
   await Promise.all(
     activeBrowsers.map(async (browser) => {
-      if (!forceRetryDenied && deniedBrowsers.has(browser.bundleId)) {
+      const deniedAt = deniedBrowsers.get(browser.bundleId);
+      if (!forceRetryDenied && deniedAt !== undefined && Date.now() - deniedAt < DENIED_RETRY_MS) {
         automationDenied = true;
         return;
       }
@@ -178,11 +186,15 @@ export async function inspectBrowsersForMeet(
           .map((l) => l.trim())
           .filter(Boolean);
 
+        const found: BrowserMeetTab[] = [];
         for (const line of lines) {
-          const [url = '', title = '', isActStr = 'false'] = line.split('|||');
+          const parts = line.split('|||');
+          const url = parts[0];
+          const isActStr = parts.length > 2 ? parts[parts.length - 1] : 'false';
+          const title = parts.slice(1, Math.max(2, parts.length - 1)).join('|||');
           const code = extractMeetCodeFromUrl(url);
           if (!code) continue;
-          tabs.push({
+          found.push({
             browser: browser.name,
             bundleId: browser.bundleId,
             url,
@@ -191,12 +203,22 @@ export async function inspectBrowsersForMeet(
             isActiveTab: isActStr === 'true',
           });
         }
+        lastGoodTabs.set(browser.bundleId, { ts: Date.now(), tabs: found });
+        tabs.push(...found);
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
+        // err.message starts with the whole script, so the reason is only in stderr
+        const e = err as { stderr?: string; killed?: boolean };
+        const msg =
+          e?.stderr?.trim() ||
+          (e?.killed ? 'timed out' : err instanceof Error ? err.message : String(err));
         errors.push(`${browser.name}: ${msg.slice(0, 160)}`);
         if (msg.includes('-1743') || /not authorized/i.test(msg)) {
-          deniedBrowsers.add(browser.bundleId);
+          deniedBrowsers.set(browser.bundleId, Date.now());
+          lastGoodTabs.delete(browser.bundleId);
           automationDenied = true;
+        } else {
+          const last = lastGoodTabs.get(browser.bundleId);
+          if (last && Date.now() - last.ts < STALE_TABS_MS) tabs.push(...last.tabs);
         }
       }
     })

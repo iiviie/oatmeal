@@ -10,6 +10,7 @@ runtime_ready() {
 }
 
 if runtime_ready; then
+  rm -f "$VENV_DIR/.installing" # left by the app if its own install was interrupted
   echo "Rumble MLX runtime already ready at $VENV_DIR"
   exit 0
 fi
@@ -72,4 +73,5 @@ if ! runtime_ready; then
   "$PY" -c "from mlx_audio.stt import load; import soundfile, numpy" >&2 || true
   exit 1
 fi
+rm -f "$VENV_DIR/.installing"
 echo "✓ Rumble-2-Flash MLX runtime ready"

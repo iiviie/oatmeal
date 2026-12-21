@@ -1670,6 +1670,44 @@
   background: var(--ink-quaternary);
 }
 
+.notes-numbered {
+  display: flex;
+  gap: 6px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--ink-primary);
+}
+
+.notes-numbered > span:last-child {
+  min-width: 0;
+}
+
+.notes-numbered.nested {
+  margin-left: 16px;
+  color: var(--ink-secondary);
+}
+
+.notes-number {
+  flex-shrink: 0;
+  color: var(--ink-tertiary);
+}
+
+.notes-quote {
+  margin: 0 0 12px;
+  padding-left: 12px;
+  border-left: 2px solid var(--border-subtle);
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--ink-secondary);
+}
+
+.note-link {
+  color: var(--accent-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+}
+
 .notes-check-item {
   list-style: none;
 }

@@ -4,7 +4,7 @@ import { AppSettings, AppStateSnapshot, RecordingRecord } from '@shared/types';
 import { AudioPlayerCard } from './components/AudioPlayerCard';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LiveRecordingView } from './components/LiveRecordingView';
-import { NotesPanel } from './components/NotesPanel';
+import { clearNotesDraft, NotesPanel } from './components/NotesPanel';
 import { SettingsPopover } from './components/SettingsPopover';
 import { Sidebar } from './components/Sidebar';
 import { SourceIcon } from './components/SourceIcon';
@@ -195,12 +195,14 @@ export const App: React.FC = () => {
     if (!selectedRecording || deleteBusyRef.current) return;
     deleteBusyRef.current = true;
     // The state broadcast moves the selection to a neighbour once the recording is gone.
-    await attempt(
-      window.oatmeal.deleteRecording(selectedRecording.id).then((deleted) => {
-        if (!deleted) throw new Error('Recording was not deleted');
+    const id = selectedRecording.id;
+    const deleted = await attempt(
+      window.oatmeal.deleteRecording(id).then((ok) => {
+        if (!ok) throw new Error('Recording was not deleted');
       }),
-      'Could not delete this recording.'
+      'Could not move this recording to the Trash. It has not been deleted.'
     );
+    if (deleted) clearNotesDraft(id);
     deleteBusyRef.current = false;
     setConfirmDeleteOpen(false);
   }, [selectedRecording, attempt]);
@@ -673,7 +675,9 @@ export const App: React.FC = () => {
                           editing={editingNotes}
                           onSetEditing={setEditingNotes}
                           onSaveNotes={async (md) => {
-                            await window.oatmeal.saveNotes(selectedRecording.id, md);
+                            if (!(await window.oatmeal.saveNotes(selectedRecording.id, md))) {
+                              throw new Error('Recording not found.');
+                            }
                           }}
                           onGenerateNotes={() =>
                             void attempt(

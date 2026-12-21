@@ -315,10 +315,12 @@ export const App: React.FC = () => {
 
               {(() => {
                 const progress = state.activeTranscriptions[selectedRecording.id];
+                const notesJob = state.activeNotesJobs[selectedRecording.id];
                 const isBusy =
                   Boolean(progress) &&
                   progress.status !== 'done' &&
                   progress.status !== 'error';
+                const isGeneratingNotes = notesJob?.status === 'generating';
                 const hasNotes = Boolean(selectedRecording.notes?.markdown?.trim());
                 const segCount = selectedRecording.transcript?.segments.length ?? 0;
 
@@ -376,7 +378,7 @@ export const App: React.FC = () => {
                       <div className="transcript-head-actions">
                         {detailTab === 'notes' ? (
                           <>
-                            {hasNotes && !editingNotes && (
+                            {hasNotes && !editingNotes && !isGeneratingNotes && (
                               <button
                                 type="button"
                                 className="transcript-action-btn"
@@ -394,7 +396,30 @@ export const App: React.FC = () => {
                                 <span>{copiedContent ? 'Copied' : 'Copy'}</span>
                               </button>
                             )}
-                            {!editingNotes && (
+                            {!editingNotes && !isGeneratingNotes && segCount > 0 && (
+                              <button
+                                type="button"
+                                className={`transcript-action-btn ${!hasNotes ? 'primary' : ''}`}
+                                onClick={(e) => {
+                                  e.currentTarget.blur();
+                                  void window.oatmeal.generateNotes(selectedRecording.id);
+                                }}
+                                title="Generate meeting notes using your configured agent"
+                              >
+                                {hasNotes ? (
+                                  <>
+                                    <RefreshCw size={12.5} strokeWidth={1.8} />
+                                    <span>Regenerate</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Sparkles size={13} strokeWidth={1.8} />
+                                    <span>Generate</span>
+                                  </>
+                                )}
+                              </button>
+                            )}
+                            {!editingNotes && !isGeneratingNotes && (
                               <button
                                 type="button"
                                 className="transcript-action-btn"
@@ -465,11 +490,16 @@ export const App: React.FC = () => {
                     {detailTab === 'notes' ? (
                       <NotesPanel
                         recording={selectedRecording}
+                        notesJob={notesJob}
                         editing={editingNotes}
                         onSetEditing={setEditingNotes}
                         onSaveNotes={async (md) => {
                           await window.oatmeal.saveNotes(selectedRecording.id, md);
                         }}
+                        onGenerateNotes={() =>
+                          void window.oatmeal.generateNotes(selectedRecording.id)
+                        }
+                        onOpenSettings={() => setSettingsOpen(true)}
                         onSeekTo={(sec) =>
                           setSeekCommand({ sec, nonce: Date.now(), autoplay: true })
                         }
@@ -537,6 +567,7 @@ export const App: React.FC = () => {
         settings={state.settings}
         permissions={state.permissions}
         localModel={state.localModel}
+        notesAgents={state.notesAgents}
         onUpdateSettings={handleUpdateSettings}
         onRequestPermission={(kind) => void window.oatmeal.requestPermission(kind)}
         onOpenFolder={() => void window.oatmeal.openRecordingsFolder()}

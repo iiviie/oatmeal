@@ -24,6 +24,7 @@ import {
   CountdownAlertState,
   DetectedMeeting,
   MeetingSource,
+  NotesGenerationProgress,
   PermissionsState,
   RecordingRecord,
   TranscriptData,
@@ -32,6 +33,11 @@ import {
 } from '../shared/types';
 import { inspectBrowsersForMeet, resetBrowserDenials } from './browserInspector';
 import { MeetingDetector, NativeSnapshot } from './meetingDetector';
+import {
+  getNotesAgentAvailability,
+  isGenericTitle,
+  NotesGeneratorService,
+} from './notesGenerator';
 import { NativeRecorder } from './recorder';
 import { LocalStorage } from './storage';
 import { TranscriberService } from './transcriber';
@@ -84,11 +90,13 @@ class OatmealApp {
   private tray: Tray | null = null;
   private storage!: LocalStorage;
   private transcriber!: TranscriberService;
+  private notesGenerator = new NotesGeneratorService();
   private helperPath!: string;
   private recorder!: NativeRecorder;
   private watcherProc: ChildProcess | null = null;
   private detector = new MeetingDetector();
   private activeTranscriptions = new Map<string, TranscriptionProgress>();
+  private activeNotesJobs = new Map<string, NotesGenerationProgress>();
 
   private activeRecording: ActiveRecordingState | null = null;
   private activeFolderPath: string | null = null;
@@ -915,6 +923,35 @@ class OatmealApp {
         status: 'done',
         detail: `${transcript.segments.length} segments transcribed`,
       });
+
+      // Automatically trigger the Notes Agent / Webhook once transcription finishes!
+      if (transcript.segments.length > 0) {
+        const latestSettings = this.storage.getSettings();
+        if (latestSettings.autoGenerateNotes && latestSettings.notesAgentProvider !== 'off') {
+          this.logDetector(
+            `Auto-triggering notes agent (${latestSettings.notesAgentProvider}) for ${recordingId}`
+          );
+          void this.runNotesGeneration(recordingId);
+        } else if (latestSettings.notesWebhookUrl.trim()) {
+          // Fire passive webhook notification even if CLI notes agent is off
+          const refreshed = this.storage.findRecordingById(recordingId);
+          if (refreshed) {
+            void this.notesGenerator
+              .notifyWebhookIfConfigured(refreshed, latestSettings)
+              .then((wh) => {
+                if (wh?.markdown) {
+                  if (wh.title && isGenericTitle(refreshed.title)) {
+                    this.storage.renameRecording(recordingId, wh.title);
+                  }
+                  this.storage.saveNotes(recordingId, wh.markdown, 'Webhook');
+                  this.broadcastState();
+                }
+              })
+              .catch((e) => this.logDetector(`Webhook notify error: ${String(e)}`));
+          }
+        }
+      }
+
       return transcript;
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
@@ -924,6 +961,64 @@ class OatmealApp {
         error: message,
       });
       // Keep error visible briefly, clear from map on next manual retry
+      return null;
+    }
+  }
+
+  private async runNotesGeneration(recordingId: string): Promise<RecordingRecord | null> {
+    if (this.activeNotesJobs.has(recordingId)) {
+      return null;
+    }
+    const record = this.storage.findRecordingById(recordingId);
+    if (!record) return null;
+
+    const settings = this.storage.getSettings();
+    const providerLabel =
+      settings.notesAgentProvider === 'codex'
+        ? 'Codex'
+        : settings.notesAgentProvider === 'claude'
+          ? 'Claude Code'
+          : settings.notesAgentProvider === 'webhook'
+            ? 'Webhook'
+            : 'Notes Agent';
+
+    this.activeNotesJobs.set(recordingId, {
+      recordingId,
+      status: 'generating',
+      detail: `Generating notes with ${providerLabel}…`,
+    });
+    this.broadcastState();
+
+    try {
+      const result = await this.notesGenerator.generate(record, settings);
+      if (result.title && isGenericTitle(record.title)) {
+        this.storage.renameRecording(recordingId, result.title);
+      }
+      const saved = this.storage.saveNotes(recordingId, result.markdown, result.generatedBy);
+      this.activeNotesJobs.delete(recordingId);
+      this.broadcastState();
+
+      // If user also configured a companion Webhook URL alongside Codex/Claude, notify it too
+      if (
+        settings.notesAgentProvider !== 'webhook' &&
+        settings.notesWebhookUrl.trim() &&
+        saved
+      ) {
+        void this.notesGenerator
+          .notifyWebhookIfConfigured(saved, settings)
+          .catch((e) => this.logDetector(`Companion webhook error: ${String(e)}`));
+      }
+
+      return saved;
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logDetector(`Notes generation error (${recordingId}): ${message}`);
+      this.activeNotesJobs.set(recordingId, {
+        recordingId,
+        status: 'error',
+        error: message,
+      });
+      this.broadcastState();
       return null;
     }
   }
@@ -1039,7 +1134,9 @@ class OatmealApp {
       permissions: { ...this.permissions },
       settings,
       localModel: this.transcriber.getLocalModelStatus(),
+      notesAgents: getNotesAgentAvailability(),
       activeTranscriptions: Object.fromEntries(this.activeTranscriptions.entries()),
+      activeNotesJobs: Object.fromEntries(this.activeNotesJobs.entries()),
     };
   }
 
@@ -1121,6 +1218,10 @@ class OatmealApp {
       const updated = this.storage.saveNotes(id, markdown);
       this.broadcastState();
       return updated;
+    });
+    ipcMain.handle('oatmeal:generate-notes', (_e, id: string) => {
+      this.activeNotesJobs.delete(id);
+      return this.runNotesGeneration(id);
     });
 
     // Alert window IPC

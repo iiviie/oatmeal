@@ -8,6 +8,20 @@ export type TranscriptionProvider = 'local-rumble' | 'local-whisper' | 'sarvam';
 
 export type TranscriptionLanguage = 'hinglish' | 'en' | 'hi';
 
+export type NotesAgentProvider = 'codex' | 'claude' | 'webhook' | 'off';
+
+export interface NotesGenerationProgress {
+  recordingId: string;
+  status: 'generating' | 'done' | 'error';
+  detail?: string;
+  error?: string;
+}
+
+export interface NotesAgentAvailability {
+  codexAvailable: boolean;
+  claudeAvailable: boolean;
+}
+
 export interface TranscriptSegment {
   id: string;
   speaker: SpeakerRole;
@@ -131,6 +145,10 @@ export interface AppSettings {
   transcriptionLanguage: TranscriptionLanguage;
   sarvamApiKey: string;
   rumbleDefaultApplied?: boolean;
+  autoGenerateNotes: boolean;
+  notesAgentProvider: NotesAgentProvider;
+  notesModel: string;
+  notesWebhookUrl: string;
 }
 
 export interface LocalModelStatus {
@@ -166,7 +184,9 @@ export interface AppStateSnapshot {
   permissions: PermissionsState;
   settings: AppSettings;
   localModel: LocalModelStatus;
+  notesAgents: NotesAgentAvailability;
   activeTranscriptions: Record<string, TranscriptionProgress>;
+  activeNotesJobs: Record<string, NotesGenerationProgress>;
 }
 
 export interface OatmealBridge {
@@ -184,6 +204,7 @@ export interface OatmealBridge {
   simulateMeeting: (source: 'google-meet' | 'slack-huddle') => Promise<void>;
   transcribeRecording: (id: string) => Promise<TranscriptData | null>;
   saveNotes: (id: string, markdown: string) => Promise<RecordingRecord | null>;
+  generateNotes: (id: string) => Promise<RecordingRecord | null>;
   // Alert window actions
   cancelCountdown: () => Promise<void>;
   startCountdownNow: () => Promise<void>;

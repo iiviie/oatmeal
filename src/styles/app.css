@@ -1676,8 +1676,14 @@
   opacity: 0.9;
 }
 
-.notes-empty-btn {
+.notes-empty-actions {
   margin-top: 14px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.notes-empty-btn {
   height: 30px;
   padding: 0 13px;
   border-radius: var(--radius-pill);
@@ -1685,8 +1691,27 @@
   color: var(--bg-canvas);
   font-size: 12px;
   font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 
 .notes-empty-btn:hover {
   opacity: 0.9;
+}
+
+.notes-empty-secondary {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.notes-empty-secondary:hover {
+  color: var(--ink-primary);
+  background: var(--bg-sidebar);
 }

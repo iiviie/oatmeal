@@ -1,12 +1,15 @@
 import React, { useEffect, useState } from 'react';
-import { FileText } from 'lucide-react';
-import { RecordingRecord } from '@shared/types';
+import { FileText, Sparkles } from 'lucide-react';
+import { NotesGenerationProgress, RecordingRecord } from '@shared/types';
 
 interface NotesPanelProps {
   recording: RecordingRecord;
+  notesJob?: NotesGenerationProgress;
   editing: boolean;
   onSetEditing: (editing: boolean) => void;
   onSaveNotes: (markdown: string) => Promise<void>;
+  onGenerateNotes: () => void;
+  onOpenSettings: () => void;
   onSeekTo: (sec: number) => void;
 }
 
@@ -70,13 +73,18 @@ function renderInline(
 
 export const NotesPanel: React.FC<NotesPanelProps> = ({
   recording,
+  notesJob,
   editing,
   onSetEditing,
   onSaveNotes,
+  onGenerateNotes,
+  onOpenSettings,
   onSeekTo,
 }) => {
   const markdown = recording.notes?.markdown ?? '';
   const [draft, setDraft] = useState(markdown);
+  const isGenerating = notesJob?.status === 'generating';
+  const hasTranscript = (recording.transcript?.segments.length ?? 0) > 0;
 
   useEffect(() => {
     setDraft(markdown);
@@ -142,21 +150,69 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
     );
   }
 
+  if (isGenerating) {
+    return (
+      <div className="transcript-progress-card">
+        <div className="transcript-progress-row">
+          <span className="transcript-spinner" />
+          <span className="transcript-progress-text">
+            {notesJob?.detail || 'Generating meeting notes…'}
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  if (notesJob?.status === 'error' && !markdown.trim()) {
+    return (
+      <div className="transcript-error-card">
+        <div className="transcript-error-msg">
+          {notesJob.error || 'Failed to generate meeting notes.'}
+        </div>
+        <div className="transcript-error-actions">
+          <button type="button" className="subtle-chip-btn" onClick={onGenerateNotes}>
+            Retry
+          </button>
+          <button type="button" className="subtle-chip-btn" onClick={onOpenSettings}>
+            Notes settings
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (!markdown.trim()) {
     return (
       <div className="transcript-empty-card">
         <FileText size={16} strokeWidth={1.7} className="future-icon" />
         <div className="future-title">No meeting notes yet</div>
         <p className="future-sub">
-          Add structured notes, decisions, and action items with clickable timestamps.
+          {hasTranscript
+            ? 'Run your configured local agent (Codex / Claude) to summarize this transcript with clickable timestamps.'
+            : 'Transcribe this recording first, or write your own notes manually.'}
         </p>
-        <button
-          type="button"
-          className="notes-empty-btn"
-          onClick={() => onSetEditing(true)}
-        >
-          Write notes
-        </button>
+        <div className="notes-empty-actions">
+          {hasTranscript && (
+            <button
+              type="button"
+              className="notes-empty-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onGenerateNotes();
+              }}
+            >
+              <Sparkles size={13} strokeWidth={1.8} />
+              <span>Generate notes</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="notes-empty-secondary"
+            onClick={() => onSetEditing(true)}
+          >
+            Write manually
+          </button>
+        </div>
       </div>
     );
   }
@@ -258,5 +314,24 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
 
   flushList('list-end');
 
-  return <article className="notes-article">{elements}</article>;
+  return (
+    <>
+      {notesJob?.status === 'error' && (
+        <div className="transcript-error-card" style={{ marginBottom: 14 }}>
+          <div className="transcript-error-msg">
+            {notesJob.error || 'Failed to regenerate notes.'}
+          </div>
+          <div className="transcript-error-actions">
+            <button type="button" className="subtle-chip-btn" onClick={onGenerateNotes}>
+              Retry
+            </button>
+            <button type="button" className="subtle-chip-btn" onClick={onOpenSettings}>
+              Notes settings
+            </button>
+          </div>
+        </div>
+      )}
+      <article className="notes-article">{elements}</article>
+    </>
+  );
 };

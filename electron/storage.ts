@@ -31,6 +31,10 @@ export function getDefaultSettings(): AppSettings {
     transcriptionLanguage: 'hinglish',
     sarvamApiKey: '',
     rumbleDefaultApplied: true,
+    autoGenerateNotes: true,
+    notesAgentProvider: 'codex',
+    notesModel: '',
+    notesWebhookUrl: '',
   };
 }
 

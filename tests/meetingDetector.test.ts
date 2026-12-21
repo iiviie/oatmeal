@@ -324,9 +324,10 @@ describe('MeetingDetector', () => {
     const d = new MeetingDetector();
     run(d, 1000, [chrome(true, true)], [tab(A)]);
     run(d, 2000, [chrome(false, true)], [tab(A)]);
-    expect(run(d, 23000, [chrome(false, true)], [tab(A)])).toEqual([`meeting-ended:meet:${A}`]);
-    expect(run(d, 24000, [chrome(false, true)], [tab(A)])).toEqual([]);
-    expect(run(d, 90000, [chrome(false, true)], [tab(A)])).toEqual([]);
+    expect(run(d, 30000, [chrome(false, true)], [tab(A)])).toEqual([]);
+    expect(run(d, 63000, [chrome(false, true)], [tab(A)])).toEqual([`meeting-ended:meet:${A}`]);
+    expect(run(d, 64000, [chrome(false, true)], [tab(A)])).toEqual([]);
+    expect(run(d, 120000, [chrome(false, true)], [tab(A)])).toEqual([]);
   });
 
   it('keeps the current call when a second Meet tab is fronted, and switches after hanging up', () => {

@@ -49,7 +49,8 @@ export interface DetectorEvent {
 
 const DEFAULT_CONFIG: DetectorConfig = {
   endGraceMs: 12000,
-  micDropEndMs: 20000,
+  // Some browsers close the mic while muted, so do not cut a muted listener off quickly
+  micDropEndMs: 60000,
   slackOutputOnlyConfirmMs: 2500,
   slackUnconfirmedMs: 20000,
   meetInputOnlyConfirmMs: 10000,

@@ -24,6 +24,12 @@ export interface TranscriptData {
   createdAt: number;
 }
 
+export interface MeetingNotes {
+  markdown: string;
+  updatedAt: number;
+  generatedBy?: string;
+}
+
 export interface TranscriptionProgress {
   recordingId: string;
   status:
@@ -51,6 +57,7 @@ export interface RecordingFiles {
   mic?: string;
   peaks?: string;
   transcript?: string;
+  notes?: string;
 }
 
 export interface RecordingRecord {
@@ -67,6 +74,7 @@ export interface RecordingRecord {
   peaks: WaveformPeaks;
   micDevice?: string;
   transcript?: TranscriptData;
+  notes?: MeetingNotes;
 }
 
 export interface DetectedMeeting {
@@ -175,6 +183,7 @@ export interface OatmealBridge {
   requestPermission: (kind: 'microphone' | 'systemAudio' | 'automation') => Promise<PermissionsState>;
   simulateMeeting: (source: 'google-meet' | 'slack-huddle') => Promise<void>;
   transcribeRecording: (id: string) => Promise<TranscriptData | null>;
+  saveNotes: (id: string, markdown: string) => Promise<RecordingRecord | null>;
   // Alert window actions
   cancelCountdown: () => Promise<void>;
   startCountdownNow: () => Promise<void>;

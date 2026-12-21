@@ -10,6 +10,7 @@ interface TranscriptPanelProps {
   onTranscribe: () => void;
   onSeekTo: (sec: number) => void;
   onOpenSettings: () => void;
+  hideHeader?: boolean;
 }
 
 export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
@@ -19,6 +20,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   onTranscribe,
   onSeekTo,
   onOpenSettings,
+  hideHeader = false,
 }) => {
   const [copied, setCopied] = useState(false);
   const transcript = recording.transcript;
@@ -41,56 +43,58 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   };
 
   return (
-    <section className="transcript-section" aria-label="Meeting transcript">
-      <div className="transcript-head">
-        <div className="transcript-head-left">
-          <h2 className="transcript-heading">Transcript</h2>
-          {transcript && (
-            <span className="transcript-model-tag">{transcript.modelLabel}</span>
-          )}
-        </div>
+    <section className={hideHeader ? 'transcript-body' : 'transcript-section'} aria-label="Meeting transcript">
+      {!hideHeader && (
+        <div className="transcript-head">
+          <div className="transcript-head-left">
+            <h2 className="transcript-heading">Transcript</h2>
+            {transcript && (
+              <span className="transcript-model-tag">{transcript.modelLabel}</span>
+            )}
+          </div>
 
-        <div className="transcript-head-actions">
-          {transcript && transcript.segments.length > 0 && (
-            <button
-              type="button"
-              className="transcript-action-btn"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                void handleCopy();
-              }}
-              title="Copy full transcript"
-            >
-              {copied ? <Check size={13} strokeWidth={2} /> : <Copy size={13} strokeWidth={1.75} />}
-              <span>{copied ? 'Copied' : 'Copy'}</span>
-            </button>
-          )}
+          <div className="transcript-head-actions">
+            {transcript && transcript.segments.length > 0 && (
+              <button
+                type="button"
+                className="transcript-action-btn"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  void handleCopy();
+                }}
+                title="Copy full transcript"
+              >
+                {copied ? <Check size={13} strokeWidth={2} /> : <Copy size={13} strokeWidth={1.75} />}
+                <span>{copied ? 'Copied' : 'Copy'}</span>
+              </button>
+            )}
 
-          {!isBusy && (
-            <button
-              type="button"
-              className={`transcript-action-btn ${!transcript ? 'primary' : ''}`}
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onTranscribe();
-              }}
-              title="Transcribe audio with speaker attribution (You / Them)"
-            >
-              {transcript ? (
-                <>
-                  <RefreshCw size={12.5} strokeWidth={1.8} />
-                  <span>Re-transcribe</span>
-                </>
-              ) : (
-                <>
-                  <Sparkles size={13} strokeWidth={1.8} />
-                  <span>Transcribe</span>
-                </>
-              )}
-            </button>
-          )}
+            {!isBusy && (
+              <button
+                type="button"
+                className={`transcript-action-btn ${!transcript ? 'primary' : ''}`}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onTranscribe();
+                }}
+                title="Transcribe audio with speaker attribution (You / Them)"
+              >
+                {transcript ? (
+                  <>
+                    <RefreshCw size={12.5} strokeWidth={1.8} />
+                    <span>Re-transcribe</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles size={13} strokeWidth={1.8} />
+                    <span>Transcribe</span>
+                  </>
+                )}
+              </button>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {isBusy && progress && (
         <div className="transcript-progress-card">

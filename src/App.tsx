@@ -1,13 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { AudioLines, FolderOpen, Trash2 } from 'lucide-react';
+import { AudioLines, Check, Copy, FolderOpen, Pencil, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
 import { AppSettings, AppStateSnapshot, RecordingRecord } from '@shared/types';
 import { AudioPlayerCard } from './components/AudioPlayerCard';
 import { LiveRecordingView } from './components/LiveRecordingView';
+import { NotesPanel } from './components/NotesPanel';
 import { SettingsPopover } from './components/SettingsPopover';
 import { Sidebar } from './components/Sidebar';
 import { SourceIcon } from './components/SourceIcon';
 import { TranscriptPanel } from './components/TranscriptPanel';
-import { formatDateRange, formatDurationLong, getSourceLabel } from './utils/format';
+import { formatClock, formatDateRange, formatDurationLong, getSourceLabel } from './utils/format';
 
 export const App: React.FC = () => {
   const [state, setState] = useState<AppStateSnapshot | null>(null);
@@ -16,6 +17,9 @@ export const App: React.FC = () => {
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
   const [playbackTimeSec, setPlaybackTimeSec] = useState(0);
+  const [detailTab, setDetailTab] = useState<'notes' | 'transcript'>('notes');
+  const [editingNotes, setEditingNotes] = useState(false);
+  const [copiedContent, setCopiedContent] = useState(false);
   const [seekCommand, setSeekCommand] = useState<{
     sec: number;
     nonce: number;
@@ -69,7 +73,18 @@ export const App: React.FC = () => {
     setConfirmDeleteOpen(false);
     setPlaybackTimeSec(0);
     setSeekCommand(null);
-  }, [selectedRecording?.id, selectedRecording?.title]);
+    setEditingNotes(false);
+    setCopiedContent(false);
+    if (selectedRecording) {
+      setDetailTab(selectedRecording.notes?.markdown?.trim() ? 'notes' : 'transcript');
+    }
+  }, [selectedRecording?.id]);
+
+  useEffect(() => {
+    if (selectedRecording) {
+      setTitleDraft(selectedRecording.title);
+    }
+  }, [selectedRecording?.title]);
 
   const handleToggleRecord = useCallback(async () => {
     if (activeRecording) {
@@ -298,16 +313,185 @@ export const App: React.FC = () => {
                 onTimeChange={setPlaybackTimeSec}
               />
 
-              <TranscriptPanel
-                recording={selectedRecording}
-                progress={state.activeTranscriptions[selectedRecording.id]}
-                currentTimeSec={playbackTimeSec}
-                onTranscribe={() => void window.oatmeal.transcribeRecording(selectedRecording.id)}
-                onSeekTo={(sec) =>
-                  setSeekCommand({ sec, nonce: Date.now(), autoplay: true })
-                }
-                onOpenSettings={() => setSettingsOpen(true)}
-              />
+              {(() => {
+                const progress = state.activeTranscriptions[selectedRecording.id];
+                const isBusy =
+                  Boolean(progress) &&
+                  progress.status !== 'done' &&
+                  progress.status !== 'error';
+                const hasNotes = Boolean(selectedRecording.notes?.markdown?.trim());
+                const segCount = selectedRecording.transcript?.segments.length ?? 0;
+
+                const handleCopyActive = async () => {
+                  if (detailTab === 'notes' && hasNotes) {
+                    await navigator.clipboard.writeText(selectedRecording.notes!.markdown);
+                  } else if (detailTab === 'transcript' && segCount > 0) {
+                    const text = selectedRecording.transcript!.segments
+                      .map(
+                        (s) =>
+                          `[${formatClock(s.startSec)}] ${s.speaker === 'you' ? 'You' : 'Them'}: ${s.text}`
+                      )
+                      .join('\n');
+                    await navigator.clipboard.writeText(text);
+                  } else {
+                    return;
+                  }
+                  setCopiedContent(true);
+                  setTimeout(() => setCopiedContent(false), 1800);
+                };
+
+                return (
+                  <section className="content-section">
+                    <div className="content-bar">
+                      <div className="content-tabs" role="tablist">
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={detailTab === 'notes'}
+                          className={`content-tab ${detailTab === 'notes' ? 'active' : ''}`}
+                          onClick={(e) => {
+                            e.currentTarget.blur();
+                            setDetailTab('notes');
+                          }}
+                        >
+                          <span>Notes</span>
+                          {hasNotes && <span className="tab-dot" />}
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={detailTab === 'transcript'}
+                          className={`content-tab ${detailTab === 'transcript' ? 'active' : ''}`}
+                          onClick={(e) => {
+                            e.currentTarget.blur();
+                            setEditingNotes(false);
+                            setDetailTab('transcript');
+                          }}
+                        >
+                          <span>Transcript</span>
+                          {segCount > 0 && <span className="tab-count tabular">{segCount}</span>}
+                        </button>
+                      </div>
+
+                      <div className="transcript-head-actions">
+                        {detailTab === 'notes' ? (
+                          <>
+                            {hasNotes && !editingNotes && (
+                              <button
+                                type="button"
+                                className="transcript-action-btn"
+                                onClick={(e) => {
+                                  e.currentTarget.blur();
+                                  void handleCopyActive();
+                                }}
+                                title="Copy Markdown notes"
+                              >
+                                {copiedContent ? (
+                                  <Check size={13} strokeWidth={2} />
+                                ) : (
+                                  <Copy size={13} strokeWidth={1.75} />
+                                )}
+                                <span>{copiedContent ? 'Copied' : 'Copy'}</span>
+                              </button>
+                            )}
+                            {!editingNotes && (
+                              <button
+                                type="button"
+                                className="transcript-action-btn"
+                                onClick={(e) => {
+                                  e.currentTarget.blur();
+                                  setEditingNotes(true);
+                                }}
+                                title="Edit meeting notes"
+                              >
+                                <Pencil size={12} strokeWidth={1.8} />
+                                <span>{hasNotes ? 'Edit' : 'Write'}</span>
+                              </button>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            {selectedRecording.transcript && (
+                              <span className="transcript-model-tag">
+                                {selectedRecording.transcript.modelLabel}
+                              </span>
+                            )}
+                            {segCount > 0 && (
+                              <button
+                                type="button"
+                                className="transcript-action-btn"
+                                onClick={(e) => {
+                                  e.currentTarget.blur();
+                                  void handleCopyActive();
+                                }}
+                                title="Copy full transcript"
+                              >
+                                {copiedContent ? (
+                                  <Check size={13} strokeWidth={2} />
+                                ) : (
+                                  <Copy size={13} strokeWidth={1.75} />
+                                )}
+                                <span>{copiedContent ? 'Copied' : 'Copy'}</span>
+                              </button>
+                            )}
+                            {!isBusy && (
+                              <button
+                                type="button"
+                                className={`transcript-action-btn ${!selectedRecording.transcript ? 'primary' : ''}`}
+                                onClick={(e) => {
+                                  e.currentTarget.blur();
+                                  void window.oatmeal.transcribeRecording(selectedRecording.id);
+                                }}
+                                title="Transcribe audio with speaker attribution (You / Them)"
+                              >
+                                {selectedRecording.transcript ? (
+                                  <>
+                                    <RefreshCw size={12.5} strokeWidth={1.8} />
+                                    <span>Re-transcribe</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Sparkles size={13} strokeWidth={1.8} />
+                                    <span>Transcribe</span>
+                                  </>
+                                )}
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    {detailTab === 'notes' ? (
+                      <NotesPanel
+                        recording={selectedRecording}
+                        editing={editingNotes}
+                        onSetEditing={setEditingNotes}
+                        onSaveNotes={async (md) => {
+                          await window.oatmeal.saveNotes(selectedRecording.id, md);
+                        }}
+                        onSeekTo={(sec) =>
+                          setSeekCommand({ sec, nonce: Date.now(), autoplay: true })
+                        }
+                      />
+                    ) : (
+                      <TranscriptPanel
+                        recording={selectedRecording}
+                        progress={progress}
+                        currentTimeSec={playbackTimeSec}
+                        onTranscribe={() =>
+                          void window.oatmeal.transcribeRecording(selectedRecording.id)
+                        }
+                        onSeekTo={(sec) =>
+                          setSeekCommand({ sec, nonce: Date.now(), autoplay: true })
+                        }
+                        onOpenSettings={() => setSettingsOpen(true)}
+                        hideHeader
+                      />
+                    )}
+                  </section>
+                );
+              })()}
             </div>
           </div>
         ) : (

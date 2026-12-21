@@ -24,6 +24,8 @@ const api: OatmealBridge = {
   requestPermission: (kind) => ipcRenderer.invoke('oatmeal:request-permission', kind),
   simulateMeeting: (source) => ipcRenderer.invoke('oatmeal:simulate-meeting', source),
   transcribeRecording: (id: string) => ipcRenderer.invoke('oatmeal:transcribe-recording', id),
+  saveNotes: (id: string, markdown: string) =>
+    ipcRenderer.invoke('oatmeal:save-notes', id, markdown),
   cancelCountdown: () => ipcRenderer.invoke('oatmeal:cancel-countdown'),
   startCountdownNow: () => ipcRenderer.invoke('oatmeal:start-countdown-now'),
   stopFromAlert: () => ipcRenderer.invoke('oatmeal:stop-from-alert'),

@@ -1,7 +1,13 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { AppSettings, RecordingRecord, TranscriptData, WaveformPeaks } from '../shared/types';
+import {
+  AppSettings,
+  MeetingNotes,
+  RecordingRecord,
+  TranscriptData,
+  WaveformPeaks,
+} from '../shared/types';
 
 const DEFAULT_PEAKS: WaveformPeaks = {
   all: new Array(120).fill(0.08),
@@ -157,6 +163,55 @@ export class LocalStorage {
     return undefined;
   }
 
+  public saveNotes(id: string, markdown: string, generatedBy?: string): RecordingRecord | null {
+    const record = this.findRecordingById(id);
+    if (!record) return null;
+    const notesMdPath = path.join(record.folderPath, 'notes.md');
+    const notesJsonPath = path.join(record.folderPath, 'notes.json');
+    const existingGen = record.notes?.generatedBy;
+    const notes: MeetingNotes = {
+      markdown,
+      updatedAt: Date.now(),
+      generatedBy: generatedBy ?? existingGen,
+    };
+    fs.writeFileSync(notesMdPath, markdown, 'utf-8');
+    fs.writeFileSync(notesJsonPath, JSON.stringify(notes, null, 2), 'utf-8');
+    record.notes = notes;
+    record.files.notes = notesMdPath;
+    this.saveRecording(record);
+    return record;
+  }
+
+  public loadNotes(folderPath: string): MeetingNotes | undefined {
+    const notesJsonPath = path.join(folderPath, 'notes.json');
+    const notesMdPath = path.join(folderPath, 'notes.md');
+    try {
+      if (fs.existsSync(notesMdPath)) {
+        const md = fs.readFileSync(notesMdPath, 'utf-8');
+        let meta: Partial<MeetingNotes> = {};
+        if (fs.existsSync(notesJsonPath)) {
+          try {
+            meta = JSON.parse(fs.readFileSync(notesJsonPath, 'utf-8')) as Partial<MeetingNotes>;
+          } catch {
+            // ignore
+          }
+        }
+        return {
+          markdown: md,
+          updatedAt: meta.updatedAt || fs.statSync(notesMdPath).mtimeMs,
+          generatedBy: meta.generatedBy,
+        };
+      }
+      if (fs.existsSync(notesJsonPath)) {
+        const parsed = JSON.parse(fs.readFileSync(notesJsonPath, 'utf-8')) as MeetingNotes;
+        if (typeof parsed.markdown === 'string') return parsed;
+      }
+    } catch {
+      // ignore unreadable notes
+    }
+    return undefined;
+  }
+
   public listRecordings(): RecordingRecord[] {
     const base = this.settings.recordingsDir;
     if (!fs.existsSync(base)) return [];
@@ -176,6 +231,7 @@ export class LocalStorage {
         const micPath = path.join(folderPath, 'mic.wav');
         const peaksPath = path.join(folderPath, 'peaks.json');
         const transcriptPath = path.join(folderPath, 'transcript.json');
+        const notesMdPath = path.join(folderPath, 'notes.md');
 
         parsed.folderPath = folderPath;
         parsed.files = {
@@ -184,6 +240,7 @@ export class LocalStorage {
           mic: fs.existsSync(micPath) && fs.statSync(micPath).size > 44 ? micPath : undefined,
           peaks: fs.existsSync(peaksPath) ? peaksPath : undefined,
           transcript: fs.existsSync(transcriptPath) ? transcriptPath : undefined,
+          notes: fs.existsSync(notesMdPath) ? notesMdPath : undefined,
         };
         if (!parsed.peaks || !Array.isArray(parsed.peaks.all)) {
           parsed.peaks = this.loadPeaks(folderPath);
@@ -191,6 +248,7 @@ export class LocalStorage {
         if (!parsed.transcript) {
           parsed.transcript = this.loadTranscript(folderPath);
         }
+        parsed.notes = this.loadNotes(folderPath) ?? parsed.notes;
         records.push(parsed);
       } catch {
         // skip unreadable folder

@@ -1117,6 +1117,11 @@ class OatmealApp {
       this.activeTranscriptions.delete(id);
       return this.runTranscription(id);
     });
+    ipcMain.handle('oatmeal:save-notes', (_e, id: string, markdown: string) => {
+      const updated = this.storage.saveNotes(id, markdown);
+      this.broadcastState();
+      return updated;
+    });
 
     // Alert window IPC
     ipcMain.handle('oatmeal:get-alert-state', () => this.countdownState);

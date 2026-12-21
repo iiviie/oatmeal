@@ -64,5 +64,14 @@ describe('LocalStorage', () => {
     const renamed = storage.renameRecording('abc12345', 'Q1 Roadmap Sync');
     expect(renamed?.title).toBe('Q1 Roadmap Sync');
     expect(storage.findRecordingById('abc12345')?.title).toBe('Q1 Roadmap Sync');
+
+    const withNotes = storage.saveNotes(
+      'abc12345',
+      '## Summary\n- Shipped v1 [01:12]\n- [ ] Follow up with team',
+      'Antigravity'
+    );
+    expect(withNotes?.notes?.markdown).toContain('Shipped v1 [01:12]');
+    expect(fs.existsSync(path.join(folder, 'notes.md'))).toBe(true);
+    expect(storage.findRecordingById('abc12345')?.notes?.markdown).toContain('Follow up');
   });
 });

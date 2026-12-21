@@ -1,39 +1,54 @@
 :root {
   color-scheme: dark;
 
-  /* Neutral graphite, one blue. Red only means recording or delete. */
-  --bg-canvas: #1c1c1e;
-  --bg-sidebar: #161618;
-  --bg-panel: #27272a;
+  /*
+   * Black instrument, white controls. Colour is data: a voice, recording, or a
+   * warning. Only the player, menus and sheets are raised.
+   */
+  --bg-canvas: #0e0e10;
+  --bg-sidebar: #0a0a0b;
+  --bg-panel: #1a1a1d;
 
-  --fill-weak: rgba(255, 255, 255, 0.055);
-  --fill: rgba(255, 255, 255, 0.09);
-  --fill-strong: rgba(255, 255, 255, 0.14);
-  --fill-stronger: rgba(255, 255, 255, 0.2);
-  --line: rgba(255, 255, 255, 0.08);
+  --fill-weak: rgba(255, 255, 255, 0.045);
+  --fill: rgba(255, 255, 255, 0.075);
+  --fill-strong: rgba(255, 255, 255, 0.12);
+  --fill-stronger: rgba(255, 255, 255, 0.18);
+  --line: rgba(255, 255, 255, 0.075);
+  --edge: rgba(255, 255, 255, 0.1);
 
-  --ink: #ececef;
-  --ink-2: #b0b0b6;
-  --ink-3: #909097;
-  --ink-4: #55555b;
+  --ink: #ededf0;
+  --ink-2: #a9a9b1;
+  --ink-3: #85858e;
+  --ink-4: #46464d;
 
-  --accent: #6aa5ff;
-  --accent-text: #8ab8ff;
-  --accent-mid: rgba(106, 165, 255, 0.5);
-  --accent-soft: rgba(106, 165, 255, 0.12);
-  --accent-fill: #3873d9;
-  --accent-fill-hover: #3069cc;
+  --accent: #ededf0;
+  --accent-text: #ffffff;
+  --accent-mid: #8b8b94;
+  --accent-soft: rgba(255, 255, 255, 0.06);
+  --accent-fill: #ededf0;
+  --accent-fill-hover: #ffffff;
+  --on-accent: #111113;
+
+  /* Voices: one lightness, so no one is louder than anyone else */
+  --voice-you: #86b3f7;
+  --voice-them: #dcab7c;
+  --voice-3: #85c6a1;
+  --voice-4: #c9a2e4;
+  --voice-5: #d3c06f;
+  --voice-6: #e896a8;
+  --voice-7: #76c3ca;
+  --voice-8: #b1ba8a;
 
   --red: #f2564d;
   --red-text: #ff8a82;
   --red-fill: #c93c34;
   --red-fill-hover: #b8342d;
   --amber: #e6b566;
-  --green: #6cc48a;
+  --green: #85c6a1;
 
-  --shadow: 0 16px 40px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.09);
+  --shadow: 0 0 0 1px var(--edge), 0 1px 2px rgba(0, 0, 0, 0.5), 0 14px 36px rgba(0, 0, 0, 0.55);
 
-  --radius: 7px;
+  --radius: 6px;
   --radius-lg: 10px;
 
   --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif;
@@ -44,8 +59,10 @@
 
   /* Layout grid */
   --top-h: 52px;
-  --bottom-h: 56px;
-  --sidebar-w: 248px;
+  --bottom-h: 48px;
+  --player-h: 98px;
+  --float: 14px;
+  --sidebar-w: 256px;
   --inset: 10px;
   --gutter: 36px;
   --column-w: 680px;
@@ -72,6 +89,38 @@ body,
 
 .tabular {
   font-variant-numeric: tabular-nums;
+}
+
+:is(.you, .person-1) {
+  --voice: var(--voice-you);
+}
+
+:is(.them, .person-2) {
+  --voice: var(--voice-them);
+}
+
+.person-3 {
+  --voice: var(--voice-3);
+}
+
+.person-4 {
+  --voice: var(--voice-4);
+}
+
+.person-5 {
+  --voice: var(--voice-5);
+}
+
+.person-6 {
+  --voice: var(--voice-6);
+}
+
+.person-7 {
+  --voice: var(--voice-7);
+}
+
+.person-8 {
+  --voice: var(--voice-8);
 }
 
 button {

@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Pause, Play, RotateCcw, RotateCw } from 'lucide-react';
-import { AudioTrackMode, RecordingRecord } from '@shared/types';
+import { AudioTrackMode, RecordingRecord, TranscriptSegment } from '@shared/types';
 import { buildMediaUrl, formatClock } from '../utils/format';
 
 const SPEEDS = [1, 1.25, 1.5, 2] as const;
@@ -36,6 +36,39 @@ export function resamplePeaks(peaks: number[], targetCount: number): number[] {
   return out;
 }
 
+/** Who speaks when: one path per voice, so long meetings stay cheap to draw. */
+const VoiceLane = memo(function VoiceLane({
+  segments,
+  track,
+  duration,
+}: {
+  segments?: TranscriptSegment[];
+  track: AudioTrackMode;
+  duration: number;
+}) {
+  if (!segments?.length || duration <= 0) return null;
+  const paths = new Map<string, string>();
+  for (const seg of segments) {
+    if ((track === 'mic' && seg.speaker !== 'you') || (track === 'system' && seg.speaker === 'you')) {
+      continue;
+    }
+    const from = Math.max(0, Math.min(1, seg.startSec / duration)) * 1000;
+    const to = Math.max(from + 1, Math.min(1, seg.endSec / duration) * 1000);
+    if (!Number.isFinite(from) || !Number.isFinite(to)) continue;
+    paths.set(
+      seg.speaker,
+      `${paths.get(seg.speaker) ?? ''}M${from.toFixed(1)} 0H${to.toFixed(1)}V1H${from.toFixed(1)}Z`
+    );
+  }
+  return (
+    <svg className="voice-lane" viewBox="0 0 1000 1" preserveAspectRatio="none" aria-hidden="true">
+      {[...paths].map(([speaker, d]) => (
+        <path key={speaker} className={speaker} d={d} />
+      ))}
+    </svg>
+  );
+});
+
 interface AudioPlayerCardProps {
   recording: RecordingRecord;
   seekCommand?: { sec: number; nonce: number; autoplay?: boolean } | null;
@@ -68,6 +101,18 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
   const [isDragging, setIsDragging] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
 
+  // One bar every 4px, whatever the width
+  const [barCount, setBarCount] = useState(160);
+  useEffect(() => {
+    const el = waveRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width > 0) setBarCount(Math.max(20, Math.floor(entry.contentRect.width / 4)));
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
   // Determine available track files
   const trackAvailability = useMemo(
     () => ({
@@ -93,8 +138,8 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
         : track === 'mic'
           ? recording.peaks.mic
           : recording.peaks.all;
-    return resamplePeaks(raw, 80);
-  }, [track, recording.peaks]);
+    return resamplePeaks(raw, barCount);
+  }, [track, recording.peaks, barCount]);
 
   // State broadcasts rebuild every recording object, so only a new id or file counts as a change
   useLayoutEffect(() => {
@@ -368,54 +413,6 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
       />
 
       <div className="column">
-        <div className="player-transport">
-
-          <button
-              type="button"
-              className="play-btn"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                togglePlay();
-              }}
-              disabled={!mediaUrl}
-              title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
-              aria-label={isPlaying ? 'Pause' : 'Play'}
-            >
-              {isPlaying ? (
-                <Pause size={14} fill="currentColor" strokeWidth={0} />
-              ) : (
-                <Play size={14} fill="currentColor" strokeWidth={0} className="play-icon-nudge" />
-              )}
-            </button>
-          <button
-              type="button"
-              className="icon-btn"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                skipBy(-15);
-              }}
-              title="Back 15s (J)"
-              aria-label="Back 15 seconds"
-            >
-              <RotateCcw size={15} strokeWidth={1.8} />
-            </button>
-          <button
-              type="button"
-              className="icon-btn"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                skipBy(15);
-              }}
-              title="Forward 15s (L)"
-              aria-label="Forward 15 seconds"
-            >
-              <RotateCw size={15} strokeWidth={1.8} />
-            </button>
-
-        </div>
-
-        <span className="player-time tabular">{formatClock(currentTime)}</span>
-
         {(loadFailed || !mediaUrl) && (
           <span className="player-status" role="status">
             {mediaUrl ? 'Audio file is missing or can’t be played' : 'No audio file'}
@@ -453,16 +450,21 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
                 !isPlayed &&
                 barPos <= hoverRatio &&
                 barPos >= progressRatio;
-              const heightPx = Math.max(3, Math.round(amp * 26));
+              const heightPct = Math.max(6, Math.round(amp * 100));
               return (
                 <span
                   key={idx}
                   className={`wave-bar ${isPlayed ? 'played' : isPreview ? 'preview' : ''}`}
-                  style={{ height: `${heightPx}px` }}
+                  style={{ height: `${heightPct}%` }}
                 />
               );
             })}
           </div>
+
+          <VoiceLane segments={recording.transcript?.segments} track={track} duration={duration} />
+          {progressRatio > 0 && (
+            <span className="wave-playhead" style={{ left: `${progressRatio * 100}%` }} />
+          )}
 
           {hoverRatio !== null && duration > 0 && (
             <>
@@ -477,76 +479,129 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
           )}
         </div>
 
-        <button
-            type="button"
-            className="player-time end tabular"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              setShowRemaining((v) => !v);
-            }}
-            title="Time left / total"
-          >
-            {showRemaining ? `-${formatClock(remainingSec)}` : formatClock(duration)}
-          </button>
+        <div className="player-controls">
+          <div className="player-times">
+            <span className="player-time tabular">{formatClock(currentTime)}</span>
+            <button
+                type="button"
+                className="player-time end tabular"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  setShowRemaining((v) => !v);
+                }}
+                title="Time left / total"
+              >
+                {showRemaining ? `-${formatClock(remainingSec)}` : formatClock(duration)}
+              </button>
+          </div>
 
-        <button
-            type="button"
-            className={`icon-btn speed-btn tabular ${currentSpeed > 1 ? 'boosted' : ''}`}
-            onClick={(e) => {
-              e.currentTarget.blur();
-              setSpeedIdx((i) => (i + 1) % SPEEDS.length);
-            }}
-            title="Speed"
-            aria-label={`Playback speed ${currentSpeed}×`}
-          >
-            {currentSpeed}×
-          </button>
+          <div className="player-transport">
 
-        {recording.source !== 'in-person' && <div className="segmented" role="group" aria-label="Who to hear">
             <button
-              type="button"
-              className={`seg ${track === 'all' ? 'active' : ''}`}
-              disabled={!trackAvailability.all}
-              aria-pressed={track === 'all'}
-              onClick={(e) => {
-                e.currentTarget.blur();
-                switchTrack('all');
-              }}
-              title="Everyone (1)"
-            >
-              All
-            </button>
+                type="button"
+                className="icon-btn"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  skipBy(-15);
+                }}
+                title="Back 15s (J)"
+                aria-label="Back 15 seconds"
+              >
+                <RotateCcw size={15} strokeWidth={1.8} />
+              </button>
             <button
-              type="button"
-              className={`seg ${track === 'system' ? 'active' : ''}`}
-              disabled={!trackAvailability.system}
-              aria-pressed={track === 'system'}
-              onClick={(e) => {
-                e.currentTarget.blur();
-                switchTrack('system');
-              }}
-              title={
-                trackAvailability.system
-                  ? 'Only the call (2)'
-                  : 'The call was not recorded'
-              }
-            >
-              Them
-            </button>
+                type="button"
+                className="play-btn"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  togglePlay();
+                }}
+                disabled={!mediaUrl}
+                title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
+                aria-label={isPlaying ? 'Pause' : 'Play'}
+              >
+                {isPlaying ? (
+                  <Pause size={14} fill="currentColor" strokeWidth={0} />
+                ) : (
+                  <Play size={14} fill="currentColor" strokeWidth={0} className="play-icon-nudge" />
+                )}
+              </button>
             <button
-              type="button"
-              className={`seg ${track === 'mic' ? 'active' : ''}`}
-              disabled={!trackAvailability.mic}
-              aria-pressed={track === 'mic'}
-              onClick={(e) => {
-                e.currentTarget.blur();
-                switchTrack('mic');
-              }}
-              title={trackAvailability.mic ? 'Only you (3)' : 'Your mic was not recorded'}
-            >
-              You
-            </button>
-          </div>}
+                type="button"
+                className="icon-btn"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  skipBy(15);
+                }}
+                title="Forward 15s (L)"
+                aria-label="Forward 15 seconds"
+              >
+                <RotateCw size={15} strokeWidth={1.8} />
+              </button>
+
+          </div>
+
+          <div className="player-side">
+            <button
+                type="button"
+                className={`icon-btn speed-btn tabular ${currentSpeed > 1 ? 'boosted' : ''}`}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  setSpeedIdx((i) => (i + 1) % SPEEDS.length);
+                }}
+                title="Speed"
+                aria-label={`Playback speed ${currentSpeed}×`}
+              >
+                {currentSpeed}×
+              </button>
+
+            {recording.source !== 'in-person' && <div className="segmented" role="group" aria-label="Who to hear">
+                <button
+                  type="button"
+                  className={`seg ${track === 'all' ? 'active' : ''}`}
+                  disabled={!trackAvailability.all}
+                  aria-pressed={track === 'all'}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    switchTrack('all');
+                  }}
+                  title="Everyone (1)"
+                >
+                  All
+                </button>
+                <button
+                  type="button"
+                  className={`seg ${track === 'system' ? 'active' : ''}`}
+                  disabled={!trackAvailability.system}
+                  aria-pressed={track === 'system'}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    switchTrack('system');
+                  }}
+                  title={
+                    trackAvailability.system
+                      ? 'Only the call (2)'
+                      : 'The call was not recorded'
+                  }
+                >
+                  Them
+                </button>
+                <button
+                  type="button"
+                  className={`seg ${track === 'mic' ? 'active' : ''}`}
+                  disabled={!trackAvailability.mic}
+                  aria-pressed={track === 'mic'}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    switchTrack('mic');
+                  }}
+                  title={trackAvailability.mic ? 'Only you (3)' : 'Your mic was not recorded'}
+                >
+                  You
+                </button>
+              </div>}
+          </div>
+        </div>
       </div>
     </div>
   );

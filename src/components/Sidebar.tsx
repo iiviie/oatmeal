@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Headphones, Settings, Square, Users } from 'lucide-react';
 import { ActiveRecordingState, RecordingRecord, WatcherStatus } from '@shared/types';
 import { ActionMenu } from './ActionMenu';
+import { SourceIcon } from './SourceIcon';
 import {
   formatClock,
   formatDurationShort,
@@ -27,7 +28,13 @@ const RecordingRow = React.memo<{
       onClick={() => onSelect(rec.id)}
     >
       <span className="meeting-row-title">{rec.title || 'Untitled meeting'}</span>
-      <span className="meeting-row-time tabular">{formatSidebarTime(rec.startedAt)}</span>
+      <span className="meeting-row-sub tabular">
+        <span className="meeting-row-time">{formatSidebarTime(rec.startedAt)}</span>
+        {rec.durationSec > 0 && <span>{formatDurationShort(rec.durationSec)}</span>}
+      </span>
+      <span className="meeting-row-source" aria-hidden="true">
+        <SourceIcon source={rec.source} size={12} />
+      </span>
     </button>
   ),
   // Every state broadcast delivers fresh copies, so compare what the row shows.
@@ -102,9 +109,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
       className={`meeting-row ${selectedId === activeRecording.id ? 'selected' : ''}`}
       onClick={() => onSelect(activeRecording.id)}
     >
-      <span className="record-dot pulsing" />
       <span className="meeting-row-title">{activeRecording.title || 'Untitled recording'}</span>
-      <span className="meeting-row-time tabular">{formatClock(activeRecording.elapsedSec)}</span>
+      <span className="meeting-row-sub tabular">
+        <span className="meeting-row-time">{formatClock(activeRecording.elapsedSec)}</span>
+      </span>
+      <span className="record-dot pulsing" />
     </button>
   );
 

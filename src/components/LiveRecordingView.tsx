@@ -194,14 +194,33 @@ export const LiveRecordingView: React.FC<LiveRecordingViewProps> = ({
         </div>
 
         <div className="live">
-          <div className="live-timer tabular">
-            <span className="record-dot pulsing" />
-            <span className="sr-only">Recording</span>
-            {formatClock(elapsed)}
+          <div className="live-head">
+            <div className="live-timer tabular">
+              <span className="record-dot pulsing" />
+              <span className="sr-only">Recording</span>
+              {formatClock(elapsed)}
+            </div>
+            <div className="live-actions">
+              <button
+                type="button"
+                className="btn danger"
+                disabled={stopping}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  handleStop();
+                }}
+              >
+                <Square size={10} fill="currentColor" strokeWidth={0} />
+                {stopping ? 'Stopping…' : 'Stop'}
+              </button>
+            </div>
           </div>
 
           <div className="meters">
-            <div className="meter-row" title={recording.micDevice || 'Microphone'}>
+            <div
+              className={`meter-row ${inRoom ? '' : 'you'}`}
+              title={recording.micDevice || 'Microphone'}
+            >
               <span className="meter-label">{inRoom ? 'Room' : 'You'}</span>
               <div className="meter-track">
                 <div ref={micBarRef} className="meter-fill" />
@@ -209,7 +228,7 @@ export const LiveRecordingView: React.FC<LiveRecordingViewProps> = ({
               {!recording.micActive && <span className="meter-status">No microphone</span>}
             </div>
 
-            {!inRoom && <div className="meter-row" title="Call audio">
+            {!inRoom && <div className="meter-row them" title="Call audio">
               <span className="meter-label">Them</span>
               <div className="meter-track">
                 <div ref={sysBarRef} className="meter-fill" />
@@ -218,24 +237,8 @@ export const LiveRecordingView: React.FC<LiveRecordingViewProps> = ({
             </div>}
           </div>
 
-          <div className="live-actions">
-            <button
-              type="button"
-              className="btn danger"
-              disabled={stopping}
-              onClick={(e) => {
-                e.currentTarget.blur();
-                handleStop();
-              }}
-            >
-              <Square size={10} fill="currentColor" strokeWidth={0} />
-              {stopping ? 'Stopping…' : 'Stop'}
-            </button>
-            {inRoom && <span className="live-hint">People are told apart after you stop</span>}
-            {recording.autoTriggered && (
-              <span className="live-hint">Stops when the call ends</span>
-            )}
-          </div>
+          {inRoom && <span className="live-hint">People are told apart after you stop</span>}
+          {recording.autoTriggered && <span className="live-hint">Stops when the call ends</span>}
         </div>
       </div>
     </div>

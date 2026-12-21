@@ -142,7 +142,7 @@ body.alert-body #alert-root {
 
 .alert-btn.primary {
   background: var(--accent-fill);
-  color: #fff;
+  color: var(--on-accent);
 }
 
 .alert-btn.danger {

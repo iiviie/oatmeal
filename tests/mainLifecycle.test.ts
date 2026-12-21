@@ -246,7 +246,7 @@ describe('recording lifecycle', () => {
       const state = await call<Snapshot>('get-state');
       expect(state.recordings.find((r) => r.id === id)?.notes?.markdown).toBe('Summary');
     });
-    expect(h.generate.mock.calls[0][2]).toBe('claude');
+    expect(h.generate.mock.calls[0][1].notesAgentProvider).toBe('auto');
   });
 
   it('reports a failed transcription install in the snapshot instead of rejecting', async () => {

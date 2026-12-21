@@ -246,6 +246,12 @@ class OatmealApp {
     this.createMainWindow();
     this.createAlertWindow();
     this.initialized = true;
+    if (this.storage.getUnavailableDir()) {
+      this.notifyUser(
+        'Recordings folder unavailable',
+        `New recordings are saved in ${this.storage.getSettings().recordingsDir} for now. Check that Oatmeal may access your Documents folder in System Settings, then reopen it.`
+      );
+    }
     void this.refreshNotesAgents();
 
     await this.refreshPermissions();
@@ -1259,12 +1265,7 @@ class OatmealApp {
     this.broadcastState();
 
     try {
-      if (!provider) {
-        throw new Error(
-          'No notes assistant is ready. Install and sign in to Codex or Claude Code, or copy the prompt into any AI chat.'
-        );
-      }
-      const result = await this.notesGenerator.generate(record, settings, provider);
+      const result = await this.notesGenerator.generate(record, settings);
       const latest = this.storage.findRecordingById(recordingId);
       if (result.title && latest && isGenericTitle(latest.title)) {
         this.storage.renameRecording(recordingId, result.title);
@@ -1644,13 +1645,23 @@ if (!gotSingleInstanceLock) {
     });
   });
 
-  app.whenReady().then(async () => {
-    if (await offerMoveToApplications()) return;
-    session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) =>
-      callback(permission === 'clipboard-sanitized-write')
-    );
-    return oatmealApp.init();
-  });
+  app
+    .whenReady()
+    .then(async () => {
+      if (await offerMoveToApplications()) return;
+      session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) =>
+        callback(permission === 'clipboard-sanitized-write')
+      );
+      await oatmealApp.init();
+    })
+    .catch((err) => {
+      console.error('Startup failed:', err);
+      dialog.showErrorBox(
+        'Oatmeal could not start',
+        err instanceof Error ? err.message : String(err)
+      );
+      app.quit();
+    });
 
   app.on('activate', () => {
     oatmealApp.showMainWindow();

@@ -45,6 +45,12 @@ describe('NotesPanel rendering', () => {
     expect(html).toContain('<h5');
   });
 
+  it('treats a one-line fence as inline code, not an open block', () => {
+    const html = render('```npm test```\n- [ ] after\n```sh\n- [ ] inside\n```\n- [ ] last');
+    expect(html).toContain('<code class="note-inline-code">npm test</code>');
+    expect(html.match(/type="checkbox"/g)).toHaveLength(2);
+  });
+
   it('links only http and https URLs', () => {
     const html = render(
       '**[good](https://example.com/a_(b)?x=1*2)** [12:34] [bad](javascript:alert(1)) [f](file:///etc) [d](data:text/html,x)'

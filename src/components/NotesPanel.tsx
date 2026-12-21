@@ -1,6 +1,11 @@
 import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
-import { FileText, Sparkles } from 'lucide-react';
-import { NotesGenerationProgress, RecordingRecord } from '@shared/types';
+import { Check, Copy, FileText, Sparkles } from 'lucide-react';
+import {
+  AppSettings,
+  NotesAgentAvailability,
+  NotesGenerationProgress,
+  RecordingRecord,
+} from '@shared/types';
 
 interface NotesPanelProps {
   recording: RecordingRecord;
@@ -11,6 +16,39 @@ interface NotesPanelProps {
   onGenerateNotes: () => void;
   onOpenSettings: () => void;
   onSeekTo: (sec: number) => void;
+  /** Without these the panel assumes notes can be generated. */
+  agentSettings?: Pick<AppSettings, 'notesAgentProvider' | 'notesWebhookUrl'>;
+  notesAgents?: NotesAgentAvailability;
+  onGetPrompt?: () => Promise<string | null>;
+}
+
+/** Plain-words reason notes cannot be generated, or null when an agent is usable. */
+export function describeMissingAgent(
+  settings?: Pick<AppSettings, 'notesAgentProvider' | 'notesWebhookUrl'>,
+  agents?: NotesAgentAvailability
+): string | null {
+  if (!settings || !agents) return null;
+  const codexReady = agents.codexAvailable && agents.codexSignedIn !== false;
+  const claudeReady = agents.claudeAvailable && agents.claudeSignedIn !== false;
+  switch (settings.notesAgentProvider) {
+    case 'auto':
+      if (codexReady || claudeReady) return null;
+      return agents.codexAvailable || agents.claudeAvailable
+        ? 'Your notes agent is installed but not signed in.'
+        : 'Automatic notes need the Codex or Claude Code command-line app, and neither is installed.';
+    case 'codex':
+      if (codexReady) return null;
+      return agents.codexAvailable ? 'Codex is not signed in.' : 'Codex is not installed.';
+    case 'claude':
+      if (claudeReady) return null;
+      return agents.claudeAvailable
+        ? 'Claude Code is not signed in.'
+        : 'Claude Code is not installed.';
+    case 'webhook':
+      return settings.notesWebhookUrl.trim() ? null : 'No webhook address is set.';
+    case 'off':
+      return 'Automatic notes are turned off.';
+  }
 }
 
 function parseTimestampToSec(token: string): number {
@@ -74,7 +112,7 @@ function renderInline(
 ): React.ReactNode[] {
   // Matches [label](http url), [mm:ss] or [h:mm:ss], **bold**, `code`, or *italic*
   const tokenRegex =
-    /(\[[^\[\]]+\]\(https?:\/\/[^\s()]+(?:\([^\s()]*\)[^\s()]*)*\)|\[\d{1,3}:\d{2}(?::\d{2})?\]|\*{3}[^*]+\*{3}|\*\*(?:[^*]|\*(?!\*))+\*\*|`[^`]+`|\*(?!\s)[^*]+(?<!\s)\*)/gi;
+    /(\[[^\[\]]+\]\(https?:\/\/[^\s()]+(?:\([^\s()]*\)[^\s()]*)*\)|\[\d{1,3}:\d{2}(?::\d{2})?\]|\*{3}[^*]+\*{3}|\*\*(?:[^*]|\*(?!\*))+\*\*|`{3}[^`]+`{3}|`[^`]+`|\*(?!\s)[^*]+(?<!\s)\*)/gi;
   const parts = text.split(tokenRegex);
 
   return parts.map((part, idx) => {
@@ -123,7 +161,7 @@ function renderInline(
     if (part.length > 2 && part.startsWith('`') && part.endsWith('`')) {
       return (
         <code key={key} className="note-inline-code">
-          {part.slice(1, -1)}
+          {part.replace(/^`+|`+$/g, '')}
         </code>
       );
     }
@@ -174,7 +212,7 @@ const NotesBody = memo(function NotesBody({ markdown, onSeekTo, onToggle }: Note
     const rawLine = sourceLine.replace(/\r$/, '');
     const trimmed = rawLine.trim();
 
-    if (trimmed.startsWith('```')) {
+    if (fence ? trimmed.startsWith('```') : /^```[^`]*$/.test(trimmed)) {
       flushList(`list-${idx}`);
       if (fence) flushFence(`code-${idx}`);
       else fence = [];
@@ -322,6 +360,9 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
   onGenerateNotes,
   onOpenSettings,
   onSeekTo,
+  agentSettings,
+  notesAgents,
+  onGetPrompt,
 }) => {
   const markdown = recording.notes?.markdown ?? '';
   const recordingId = recording.id;
@@ -341,6 +382,75 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
   const errorMessage = saveError?.id === recordingId ? saveError.message : null;
   const isGenerating = notesJob?.status === 'generating';
   const hasTranscript = (recording.transcript?.segments.length ?? 0) > 0;
+
+  const missingAgent = describeMissingAgent(agentSettings, notesAgents);
+
+  const [promptCopy, setPromptCopy] = useState<{
+    id: string;
+    state: 'copying' | 'copied' | 'failed';
+  } | null>(null);
+  const promptTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(promptTimerRef.current), []);
+  const promptState = promptCopy?.id === recordingId ? promptCopy.state : 'idle';
+
+  const copyPrompt = async () => {
+    if (!onGetPrompt || promptState === 'copying') return;
+    const id = recordingId;
+    clearTimeout(promptTimerRef.current);
+    setPromptCopy({ id, state: 'copying' });
+    let state: 'copied' | 'failed' = 'failed';
+    try {
+      const prompt = await onGetPrompt();
+      if (prompt) {
+        await navigator.clipboard.writeText(prompt);
+        state = 'copied';
+      }
+    } catch {
+      // Shown on the button.
+    }
+    setPromptCopy({ id, state });
+    promptTimerRef.current = setTimeout(() => setPromptCopy(null), 2400);
+  };
+
+  const canCopyPrompt = hasTranscript && onGetPrompt !== undefined;
+  const promptLabel =
+    promptState === 'copied'
+      ? 'Prompt copied'
+      : promptState === 'failed'
+        ? 'Copy failed'
+        : promptState === 'copying'
+          ? 'Copying…'
+          : 'Copy prompt';
+  const promptTitle = 'Copies the notes prompt with the full transcript, to paste into any AI chat';
+
+  const jobErrorCard = (fallback: string) => (
+    <div className="transcript-error-card" role="alert" style={{ marginBottom: 14 }}>
+      <div className="transcript-error-msg">{notesJob?.error || fallback}</div>
+      <div className="transcript-error-actions">
+        <button type="button" className="subtle-chip-btn" onClick={onGenerateNotes}>
+          Try again
+        </button>
+        {canCopyPrompt && (
+          <button
+            type="button"
+            className="subtle-chip-btn"
+            title={promptTitle}
+            onClick={() => void copyPrompt()}
+          >
+            <span role="status">{promptLabel}</span>
+          </button>
+        )}
+        {!markdown.trim() && (
+          <button type="button" className="subtle-chip-btn" onClick={() => onSetEditing(true)}>
+            Write notes
+          </button>
+        )}
+        <button type="button" className="subtle-chip-btn" onClick={onOpenSettings}>
+          Notes settings
+        </button>
+      </div>
+    </div>
+  );
 
   const updateDraft = (text: string) => {
     writeDraft(recordingId, text === markdown ? null : { text, base: stored?.base ?? markdown });
@@ -506,19 +616,7 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
     return (
       <>
       {notices}
-      <div className="transcript-error-card" role="alert">
-        <div className="transcript-error-msg">
-          {notesJob.error || 'Failed to generate meeting notes.'}
-        </div>
-        <div className="transcript-error-actions">
-          <button type="button" className="subtle-chip-btn" onClick={onGenerateNotes}>
-            Retry
-          </button>
-          <button type="button" className="subtle-chip-btn" onClick={onOpenSettings}>
-            Notes settings
-          </button>
-        </div>
-      </div>
+      {jobErrorCard('Could not generate notes.')}
       </>
     );
   }
@@ -531,12 +629,33 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
         <FileText size={16} strokeWidth={1.7} className="future-icon" />
         <div className="future-title">No meeting notes yet</div>
         <p className="future-sub">
-          {hasTranscript
-            ? 'Run your configured local agent (Codex / Claude) to summarize this transcript with clickable timestamps.'
-            : 'Transcribe this recording first, or write your own notes manually.'}
+          {!hasTranscript
+            ? 'Transcribe this recording first, or write your own notes.'
+            : missingAgent
+              ? `${missingAgent} ${
+                  canCopyPrompt
+                    ? 'You can copy the prompt and transcript into any AI chat, or write notes yourself.'
+                    : 'You can write notes yourself, or set up an agent.'
+                }`
+              : 'Turn this transcript into a summary with action items and clickable timestamps.'}
         </p>
         <div className="notes-empty-actions">
-          {hasTranscript && (
+          {hasTranscript && missingAgent && canCopyPrompt && (
+            <button
+              type="button"
+              className="notes-empty-btn"
+              title={promptTitle}
+              onClick={() => void copyPrompt()}
+            >
+              {promptState === 'copied' ? (
+                <Check size={13} strokeWidth={2} />
+              ) : (
+                <Copy size={13} strokeWidth={1.8} />
+              )}
+              <span role="status">{promptLabel}</span>
+            </button>
+          )}
+          {hasTranscript && !missingAgent && (
             <button
               type="button"
               className="notes-empty-btn"
@@ -554,8 +673,13 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
             className="notes-empty-secondary"
             onClick={() => onSetEditing(true)}
           >
-            Write manually
+            Write notes
           </button>
+          {hasTranscript && missingAgent && (
+            <button type="button" className="notes-empty-secondary" onClick={onOpenSettings}>
+              Set up an agent
+            </button>
+          )}
         </div>
       </div>
       </>
@@ -565,21 +689,7 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
   return (
     <>
       {notices}
-      {notesJob?.status === 'error' && (
-        <div className="transcript-error-card" style={{ marginBottom: 14 }}>
-          <div className="transcript-error-msg">
-            {notesJob.error || 'Failed to regenerate notes.'}
-          </div>
-          <div className="transcript-error-actions">
-            <button type="button" className="subtle-chip-btn" onClick={onGenerateNotes}>
-              Retry
-            </button>
-            <button type="button" className="subtle-chip-btn" onClick={onOpenSettings}>
-              Notes settings
-            </button>
-          </div>
-        </div>
-      )}
+      {notesJob?.status === 'error' && jobErrorCard('Could not regenerate notes.')}
       <NotesBody markdown={shownMarkdown} onSeekTo={seekTo} onToggle={toggleLine} />
     </>
   );

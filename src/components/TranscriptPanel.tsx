@@ -1,6 +1,6 @@
 import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Copy, RefreshCw, Sparkles } from 'lucide-react';
-import { RecordingRecord, TranscriptSegment, TranscriptionProgress } from '@shared/types';
+import { RecordingRecord, TranscriptSegment, TranscriptionProgress, TranscriptionSetup } from '@shared/types';
 import { formatClock } from '../utils/format';
 
 interface TranscriptPanelProps {
@@ -11,6 +11,7 @@ interface TranscriptPanelProps {
   onSeekTo: (sec: number) => void;
   onOpenSettings: () => void;
   hideHeader?: boolean;
+  setup?: TranscriptionSetup;
 }
 
 interface TranscriptTurnProps {
@@ -57,6 +58,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   onSeekTo,
   onOpenSettings,
   hideHeader = false,
+  setup,
 }) => {
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -67,6 +69,21 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
     Boolean(progress) &&
     progress!.status !== 'done' &&
     progress!.status !== 'error';
+
+  const isSettingUp = setup?.stage === 'installing-runtime' || setup?.stage === 'downloading-model';
+  const needsSetup = progress?.status === 'downloading-model' || progress?.status === 'preparing';
+  const showSetup = isSettingUp && (isBusy ? needsSetup : !transcript);
+  const setupDetail =
+    setup?.stage === 'installing-runtime'
+      ? 'Installing the transcription engine…'
+      : 'Downloading the speech model…';
+  const busyDetail = showSetup
+    ? setup?.detail || progress?.detail || setupDetail
+    : progress?.detail || 'Transcribing meeting audio…';
+  const busyPct = showSetup ? (setup?.progressPct ?? progress?.progressPct) : progress?.progressPct;
+  const isFirstTimeStep = showSetup || (isBusy && progress?.status === 'downloading-model');
+  const jobFailed = progress?.status === 'error';
+  const setupFailed = !isBusy && !jobFailed && !transcript && setup?.stage === 'error';
 
   const handleCopy = async () => {
     if (!transcript || transcript.segments.length === 0) return;
@@ -162,36 +179,50 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
         </div>
       )}
 
-      {isBusy && progress && (
+      {(isBusy || (showSetup && !jobFailed)) && (
         <div className="transcript-progress-card">
           <div className="transcript-progress-row">
             <span className="transcript-spinner" />
             <span className="transcript-progress-text" role="status">
-              {progress.detail || 'Transcribing meeting audio…'}
+              {busyDetail}
             </span>
-            {typeof progress.progressPct === 'number' && (
-              <span className="transcript-progress-pct tabular">{Math.round(progress.progressPct)}%</span>
+            {typeof busyPct === 'number' && (
+              <span className="transcript-progress-pct tabular">{Math.round(busyPct)}%</span>
             )}
           </div>
-          {typeof progress.progressPct === 'number' && (
-            <div className="transcript-bar-track">
+          {typeof busyPct === 'number' && (
+            <div
+              className="transcript-bar-track"
+              role="progressbar"
+              aria-label={isFirstTimeStep ? 'Transcription setup' : 'Transcription'}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(Math.max(0, Math.min(100, busyPct)))}
+            >
               <div
                 className="transcript-bar-fill"
-                style={{ width: `${Math.max(4, Math.min(100, progress.progressPct))}%` }}
+                style={{ width: `${Math.max(4, Math.min(100, busyPct))}%` }}
               />
             </div>
+          )}
+          {isFirstTimeStep && (
+            <p className="future-sub" style={{ margin: 0 }}>
+              This happens once and can take a few minutes. Your recording is already saved.
+            </p>
           )}
         </div>
       )}
 
-      {progress?.status === 'error' && (
+      {(jobFailed || setupFailed) && (
         <div className="transcript-error-card" role="alert">
           <div className="transcript-error-msg">
-            {progress.error || 'Transcription failed.'}
+            {jobFailed
+              ? progress?.error || 'Transcription failed. Your recording is safe.'
+              : setup?.error || 'Transcription could not be set up. Your recording is safe.'}
           </div>
           <div className="transcript-error-actions">
             <button type="button" className="subtle-chip-btn" onClick={onTranscribe}>
-              Retry
+              Try again
             </button>
             <button type="button" className="subtle-chip-btn" onClick={onOpenSettings}>
               Transcription settings
@@ -223,12 +254,13 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
         </div>
       )}
 
-      {!isBusy && !transcript && progress?.status !== 'error' && (
+      {!isBusy && !showSetup && !transcript && !jobFailed && !setupFailed && (
         <div className="transcript-empty-card">
           <div className="future-title">No transcript yet</div>
           <p className="future-sub">
             Separates your mic (<strong>You</strong>) from meeting audio (<strong>Them</strong>)
             locally on Apple Silicon. Click <strong>Transcribe</strong> to run now.
+            {setup?.stage === 'idle' && ' The first time also downloads what it needs.'}
           </p>
         </div>
       )}

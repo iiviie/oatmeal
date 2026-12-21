@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { CountdownAlertState } from '@shared/types';
 import { SourceIcon } from './components/SourceIcon';
 import { getSourceLabel } from './utils/format';
@@ -9,6 +9,7 @@ const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 export const AlertApp: React.FC = () => {
   const [alert, setAlert] = useState<CountdownAlertState | null>(null);
   const [pending, setPending] = useState(false);
+  const pendingRef = useRef(false);
 
   useEffect(() => {
     let receivedPush = false;
@@ -27,14 +28,21 @@ export const AlertApp: React.FC = () => {
   }, []);
 
   const alertKey = alert ? `${alert.meetingKey}:${alert.phase}` : null;
-  useEffect(() => setPending(false), [alertKey]);
+  useEffect(() => {
+    pendingRef.current = false;
+    setPending(false);
+  }, [alertKey]);
 
   if (!alert) return null;
 
   const run = (action: () => Promise<void>) => {
-    if (pending) return;
+    if (pendingRef.current) return;
+    pendingRef.current = true;
     setPending(true);
-    action().catch(() => setPending(false));
+    action().catch(() => {
+      pendingRef.current = false;
+      setPending(false);
+    });
   };
 
   // The main process never counts down from less than 3 seconds

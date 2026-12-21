@@ -151,6 +151,19 @@ export const App: React.FC = () => {
     if (activeRecording) hideSetup();
   }, [activeRecording?.id, hideSetup]);
 
+  // Leaving setup for a finished recording counts as done; call detection waits for this.
+  const leftSetup =
+    setupHidden &&
+    state?.settings.setupCompleted === false &&
+    !activeRecording &&
+    recordings.length > 0;
+  useEffect(() => {
+    if (!leftSetup) return;
+    window.oatmeal
+      .updateSettings({ setupCompleted: true })
+      .catch((err) => console.error('Could not save setup state', err));
+  }, [leftSetup]);
+
   const selectedRecording: RecordingRecord | null = useMemo(() => {
     if (isViewingLive || showSetup) return null;
     if (!selectedId) return recordings[0] ?? null;

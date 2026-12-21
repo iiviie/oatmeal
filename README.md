@@ -2,10 +2,29 @@
 
 A calm, local-first macOS meeting recorder & transcriber inspired by Granola — built to capture the **entire audio** of every meeting automatically in pure dual-stem form (remote call audio + your microphone), attribute speakers (**You** vs **Them**), and transcribe natural **Hindi + English (Hinglish)** conversations.
 
+## Download and Open
+
+You need an Apple Silicon Mac (M1 or later) with macOS 14.2 or later. Nothing else has to be installed first.
+
+1. Download `Oatmeal-<version>-arm64.dmg` from the [latest release](https://github.com/iiviie/oatmeal/releases/latest). If that page is empty, no build has been published yet; [build from source](#build-from-source) instead.
+2. Open the DMG and drag **Oatmeal** to **Applications**.
+3. Open Oatmeal from Applications.
+
+**If macOS says it could not verify Oatmeal**, that build was not notarized by Apple. To open it anyway:
+
+1. Click **Done** (not **Move to Trash**).
+2. Open **System Settings → Privacy & Security** and scroll down to **Security**.
+3. Next to the message about Oatmeal, click **Open Anyway**, then confirm.
+
+You do this once per downloaded version. After updating a build that was not notarized, macOS may also ask for the microphone, system audio and browser permissions again.
+
+To check the download, put the `.sha256` file next to the DMG and run `shasum -a 256 -c Oatmeal-*.dmg.sha256` in that folder.
+
+The first time, Oatmeal downloads its speech tools and model, so stay online until that finishes. With the default settings, recording and transcription then happen on your Mac. Meeting notes are optional; see [Meeting Notes](#meeting-notes-optional).
+
 ## Features
 
 - **Native macOS App (Launchable from Raycast & Spotlight):**
-  - Packages directly into `/Applications/Oatmeal.app` with a custom macOS icon and privacy declarations (`npm run install:app`).
   - Runs as a quiet **background menu bar daemon** (like Granola): closing the dashboard window (`⌘W` or red close button) hides the window while Oatmeal stays alive in the menu bar watching for meetings. Optional **Launch at login** starts it automatically when your Mac boots.
 - **Automatic Google Meet & Slack Huddle Detection (No Chrome Extension):**
   - Uses a native Swift macOS helper (`native/oatmeal-helper.swift`) subscribing to CoreAudio process audio events (`kAudioHardwarePropertyProcessObjectList`, `IsRunningInput`, `IsRunningOutput`), macOS window titles, and browser tab inspection across **Google Chrome, Brave Browser, Safari, Arc, and Microsoft Edge**.
@@ -20,20 +39,16 @@ A calm, local-first macOS meeting recorder & transcriber inspired by Granola —
   - **Whisper Large v3 Turbo (`whisper.cpp`):** Local Metal GPU fallback selectable anytime in Settings.
   - **Sarvam AI (`saaras:v4`, `codemix` mode):** Optional cloud provider in Settings purpose-built for Indian Hinglish code-switching.
 
-## Requirements
+## Build from Source
 
-- **macOS 14.2+** (Apple Silicon recommended; tested on Apple M1 Pro / macOS 15 Sequoia)
-- **Homebrew tools:** `brew install ffmpeg uv` (`uv` sets up the default Rumble model), plus `brew install whisper-cpp` if you want the Whisper fallback
-- **Swift toolchain** (`xcode-select --install`) and **Node.js 20+**
-
-## Build & Install to `/Applications/Oatmeal.app`
+You need macOS 14.2+, the Swift toolchain (`xcode-select --install`) and Node.js 20+. Then:
 
 ```bash
 npm install
 npm run install:app
 ```
 
-The first transcription sets up the Rumble Python runtime and downloads the model, so it needs a network connection. To set up the runtime ahead of time, run `npm run setup:rumble`.
+Homebrew tools are optional: `brew install whisper-cpp` enables the Whisper fallback. If `ffmpeg` or `uv` is already installed, Oatmeal uses it.
 
 `install:app` quits a running Oatmeal before replacing it, and refuses to run while Oatmeal is recording or transcribing. It signs with your Apple Development or Developer ID certificate if you have one (or `OATMEAL_SIGN_IDENTITY`). Without one it signs ad-hoc, and macOS may ask for the permissions again after each rebuild.
 
@@ -45,6 +60,23 @@ For local development with hot reload:
 npm run dev
 ```
 
+### Build a DMG
+
+```bash
+npm run package:dmg
+```
+
+This writes `release/Oatmeal-<version>-<arch>.dmg` and a `.sha256` file. For a DMG that opens normally on other Macs you need a **Developer ID Application** certificate and notarization (an Apple Development certificate does not work):
+
+```bash
+xcrun notarytool store-credentials oatmeal-notary   # once
+OATMEAL_NOTARY_PROFILE=oatmeal-notary npm run package:dmg
+```
+
+Without them the DMG is ad-hoc signed, and people need the **Open Anyway** steps above. The other signing variables are listed at the top of `scripts/build-dmg.sh`.
+
+Pushing a `v*` tag that matches the version in `package.json` builds the DMG on GitHub and attaches it to a draft release. The optional signing secrets are listed in `.github/workflows/release.yml`.
+
 ### Meeting Notes (Optional)
 
 After transcription, Oatmeal can write Markdown notes with a tool you choose in **Settings → Notes**:
@@ -52,7 +84,9 @@ After transcription, Oatmeal can write Markdown notes with a tool you choose in 
 - **Codex** or **Claude**: uses the `codex` or `claude` command-line tool, which must already be installed and signed in. The transcript is sent to that tool's provider.
 - **Webhook**: sends the transcript to your URL, which can reply with `{"markdown": "..."}`.
 
-Notes are generated automatically by default, using Codex. Turn off automatic notes in the same tab to keep transcripts on your Mac. Clear the webhook URL too: if one is set, it is sent every new transcript even when another tool writes the notes or automatic notes are off.
+New installs use **Auto**: Codex if it is installed, otherwise Claude, otherwise no notes. Recording and transcription work without either. If you pick Codex or Claude yourself, Oatmeal never switches to the other one.
+
+Notes are generated automatically by default. Turn off automatic notes in the same tab to keep transcripts on your Mac. Clear the webhook URL too: if one is set, it is sent every new transcript even when another tool writes the notes or automatic notes are off.
 
 ### Testing the 5-Second Auto-Record Alert
 

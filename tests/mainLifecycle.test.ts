@@ -1,0 +1,154 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+
+const h = vi.hoisted(() => ({
+  handlers: new Map<string, (...args: unknown[]) => unknown>(),
+  appEvents: new Map<string, (...args: unknown[]) => unknown>(),
+  quit: vi.fn(),
+  dir: '',
+  running: false,
+  starts: 0,
+  stops: 0,
+  outDir: '',
+}));
+
+vi.mock('electron', () => {
+  class Win {
+    webContents = { send: vi.fn() };
+    isDestroyed = () => false;
+    once = vi.fn();
+    on = vi.fn();
+    loadFile = vi.fn();
+    loadURL = vi.fn();
+    setAlwaysOnTop = vi.fn();
+    setVisibleOnAllWorkspaces = vi.fn();
+    setPosition = vi.fn();
+    showInactive = vi.fn();
+    hide = vi.fn();
+  }
+  class FakeTray {
+    setToolTip = vi.fn();
+    setTitle = vi.fn();
+    setImage = vi.fn();
+    setContextMenu = vi.fn();
+  }
+  const workArea = { x: 0, y: 0, width: 1000, height: 800 };
+  return {
+    app: {
+      name: 'Oatmeal',
+      getPath: () => h.dir,
+      quit: h.quit,
+      requestSingleInstanceLock: () => true,
+      whenReady: () => Promise.resolve(),
+      on: (name: string, cb: () => unknown) => h.appEvents.set(name, cb),
+    },
+    BrowserWindow: Win,
+    Tray: FakeTray,
+    Notification: class {
+      static isSupported = () => false;
+    },
+    ipcMain: { handle: (name: string, cb: () => unknown) => h.handlers.set(name, cb) },
+    Menu: { buildFromTemplate: vi.fn(), setApplicationMenu: vi.fn() },
+    nativeTheme: {},
+    protocol: { registerSchemesAsPrivileged: vi.fn(), handle: vi.fn() },
+    session: { defaultSession: { setPermissionRequestHandler: vi.fn() } },
+    screen: {
+      getPrimaryDisplay: () => ({ workArea }),
+      getDisplayNearestPoint: () => ({ workArea }),
+      getCursorScreenPoint: () => ({ x: 0, y: 0 }),
+    },
+    shell: {},
+  };
+});
+vi.mock('child_process', async (original) => ({
+  ...(await original<typeof import('child_process')>()),
+  spawn: () => {
+    throw new Error('no processes in tests');
+  },
+  execFile: (...args: unknown[]) => (args.at(-1) as (e: Error) => void)(new Error('blocked')),
+}));
+vi.mock('../electron/trayIcon', () => ({ createTrayIcon: vi.fn() }));
+vi.mock('../electron/recorder', async () => {
+  const { EventEmitter } = await import('events');
+  return {
+    NativeRecorder: class extends EventEmitter {
+      isRunning = () => h.running;
+      async start(outDir: string) {
+        h.starts++;
+        h.running = true;
+        h.outDir = outDir;
+        await new Promise((r) => setTimeout(r, 30));
+        fs.writeFileSync(path.join(outDir, 'mic.wav'), Buffer.alloc(1000));
+        return { micActive: true, systemActive: true, micDevice: 'Mic', outDir };
+      }
+      async stop() {
+        h.stops++;
+        await new Promise((r) => setTimeout(r, 30));
+        h.running = false;
+        // What a killed recorder reports: nothing captured, although mic.wav is on disk
+        return { durationSec: 9, hasSystem: false, hasMic: false, hasMixed: false, outDir: '' };
+      }
+    },
+  };
+});
+
+const call = <T>(name: string, ...args: unknown[]) =>
+  h.handlers.get(`oatmeal:${name}`)!({}, ...args) as Promise<T>;
+
+describe('recording lifecycle', () => {
+  beforeAll(async () => {
+    h.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oatmeal-main-'));
+    fs.writeFileSync(
+      path.join(h.dir, 'settings.json'),
+      JSON.stringify({
+        recordingsDir: path.join(h.dir, 'recordings'),
+        autoTranscribe: false,
+        autoGenerateNotes: false,
+        watcherEnabled: false,
+        rumbleDefaultApplied: true,
+      })
+    );
+    const exists = fs.existsSync;
+    vi.spyOn(fs, 'existsSync').mockImplementation((p) =>
+      String(p).endsWith('oatmeal-helper') ? false : exists(p)
+    );
+    await import('../electron/main');
+    await vi.waitFor(() => expect(h.handlers.has('oatmeal:stop-from-alert')).toBe(true));
+  });
+  afterAll(() => {
+    vi.restoreAllMocks();
+    fs.rmSync(h.dir, { recursive: true, force: true });
+  });
+
+  it('starts one recorder for a double start, and stop during start still saves it', async () => {
+    const a = call<{ id: string }>('start-manual', 'Sync');
+    const b = call<{ id: string }>('start-manual', 'Sync');
+    const stop = call<{ id: string; files: { mic?: string } }>('stop-recording');
+    const stopAgain = call('stop-recording');
+    expect((await a).id).toBe((await b).id);
+    const saved = await stop;
+    await stopAgain;
+    expect(h.starts).toBe(1);
+    expect(h.stops).toBe(1);
+    expect(saved.id).toBe((await a).id);
+    expect(saved.files.mic).toBeTruthy();
+    expect(fs.existsSync(path.join(h.outDir, 'meta.json'))).toBe(true);
+  });
+
+  it('writes a hidden draft while recording and holds the quit until it is saved', async () => {
+    const started = await call<{ id: string }>('start-manual', 'Quit test');
+    const meta = path.join(h.outDir, 'meta.json');
+    expect(JSON.parse(fs.readFileSync(meta, 'utf-8')).durationSec).toBe(0);
+    const state = await call<{ recordings: { id: string }[] }>('get-state');
+    expect(state.recordings.some((r) => r.id === started.id)).toBe(false);
+
+    const preventDefault = vi.fn();
+    h.appEvents.get('before-quit')!({ preventDefault });
+    expect(preventDefault).toHaveBeenCalled();
+    expect(h.quit).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(h.quit).toHaveBeenCalled());
+    expect(JSON.parse(fs.readFileSync(meta, 'utf-8')).durationSec).toBe(9);
+  });
+});

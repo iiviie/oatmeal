@@ -196,7 +196,9 @@ export const App: React.FC = () => {
     deleteBusyRef.current = true;
     // The state broadcast moves the selection to a neighbour once the recording is gone.
     await attempt(
-      window.oatmeal.deleteRecording(selectedRecording.id),
+      window.oatmeal.deleteRecording(selectedRecording.id).then((deleted) => {
+        if (!deleted) throw new Error('Recording was not deleted');
+      }),
       'Could not delete this recording.'
     );
     deleteBusyRef.current = false;

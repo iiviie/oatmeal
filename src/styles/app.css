@@ -37,7 +37,7 @@
   inset: var(--sheet-gap) var(--sheet-gap) var(--sheet-gap) 0;
   border-radius: var(--radius-lg);
   background: var(--bg-canvas);
-  box-shadow: inset 0 0 0 1px rgba(255, 232, 214, 0.045);
+  box-shadow: inset 0 0 0 1px rgba(255, 236, 216, 0.045);
 }
 
 .detail-pane:has(> .player)::before {
@@ -221,7 +221,7 @@
 
 @keyframes pulse-record {
   50% {
-    opacity: 0.4;
+    opacity: 0.65;
   }
 }
 
@@ -439,6 +439,11 @@
   pointer-events: none;
 }
 
+/* Under the More button, which overhangs the column by the same amount */
+.popover-anchor > .popover {
+  margin-right: -6px;
+}
+
 .record-menu-anchor {
   position: absolute;
   z-index: 60;
@@ -504,6 +509,11 @@
   padding: 20px 0 48px;
 }
 
+/* Text dissolves at the page edges instead of being cut */
+.detail-scroll:has(+ .player):not(:has(.notes-editor-bar)) {
+  mask-image: linear-gradient(transparent, #000 14px, #000 calc(100% - 28px), transparent);
+}
+
 /* The page shows its scrollbar only to a pointer on it */
 .detail-scroll:not(:hover)::-webkit-scrollbar-thumb {
   background-color: transparent;
@@ -516,7 +526,9 @@
 .title-input {
   display: block;
   width: 100%;
-  min-height: 38px;
+  /* The spare 3px keeps descenders from scrolling the field while typing */
+  margin: -3px 0;
+  padding: 3px 0;
   border: none;
   outline: none;
   resize: none;
@@ -532,6 +544,10 @@
   color: var(--ink);
   caret-color: var(--accent);
   user-select: text;
+}
+
+.title-input:focus {
+  box-shadow: 0 1px 0 var(--accent-mid);
 }
 
 .title-input::placeholder {
@@ -874,7 +890,7 @@
   width: 16px;
   height: 16px;
   appearance: none;
-  border: 1.5px solid #7f7469;
+  border: 1.5px solid var(--control-line);
   border-radius: 5px;
   cursor: pointer;
 }
@@ -910,18 +926,17 @@
   color: var(--accent-text);
 }
 
+/* Notes are edited in place, on the page */
 .notes-textarea {
   display: block;
-  width: calc(100% + 32px);
-  min-height: 320px;
-  margin: 0 -16px;
-  padding: 14px 15px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-lg);
+  width: 100%;
+  min-height: 240px;
+  padding: 0;
+  border: none;
   outline: none;
   resize: none;
   field-sizing: content;
-  background: var(--fill-weak);
+  background: none;
   color: var(--ink);
   caret-color: var(--accent);
   font-family: var(--font-read);
@@ -930,13 +945,9 @@
   user-select: text;
 }
 
-.notes-textarea:focus {
-  border-color: var(--fill-strong);
-}
-
 .notes-editor-bar {
   position: sticky;
-  bottom: -48px;
+  bottom: -47px;
   padding: 12px 0;
   display: flex;
   align-items: center;
@@ -1243,7 +1254,7 @@
 }
 
 .mac-toggle.on {
-  background: #c08a3e;
+  background: var(--accent-deep);
 }
 
 .mac-toggle-knob {

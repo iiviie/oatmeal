@@ -62,6 +62,14 @@ export function findExecutable(name: string): string | null {
   return null;
 }
 
+function requireWhisperCli(): string {
+  const cli = findExecutable('whisper-cli');
+  if (cli) return cli;
+  throw new Error(
+    'Whisper is not installed on this Mac. Choose Rumble (Apple Silicon) or Sarvam in Settings, or install it with Homebrew: brew install whisper-cpp'
+  );
+}
+
 // MARK: - Speaker Merging & Bleed Deduplication (Pure & Unit-Testable)
 
 function normalizeText(text: string): string {
@@ -761,10 +769,13 @@ export class TranscriberService {
       'Setup',
       uv,
       // Wheels only: a source build would need Xcode's compiler, which a clean Mac lacks
-      ['pip', 'install', '--only-binary', ':all:', '--python', py, 'mlx-audio>=0.6.10', 'soundfile'],
+      ['pip', 'install', '--python', py, '--only-binary', ':all:', 'mlx-audio>=0.6.10', 'soundfile'],
       1800000,
       env
     );
+    if (!this.isRumbleVenvReady()) {
+      throw new Error('Setup finished but some transcription software is missing. Try again.');
+    }
   }
 
   private async downloadRumbleModel(): Promise<void> {
@@ -800,6 +811,7 @@ export class TranscriberService {
   public async ensureLocalModel(
     onProgress: (pct: number, detail: string) => void
   ): Promise<string> {
+    requireWhisperCli(); // before spending 574 MB on a model nothing can run
     const target = this.getModelPath();
     if (fs.existsSync(target) && fs.statSync(target).size > 200_000_000) {
       return target;
@@ -1145,12 +1157,7 @@ export class TranscriberService {
     hasSys: boolean,
     emitProgress: (progress: TranscriptionProgress) => void
   ): Promise<TranscriptData> {
-    const whisperCli = findExecutable('whisper-cli');
-    if (!whisperCli) {
-      throw new Error(
-        'Whisper is not installed on this Mac. Choose Rumble (Apple Silicon) or Sarvam in Settings, or install it with Homebrew: brew install whisper-cpp'
-      );
-    }
+    const whisperCli = requireWhisperCli();
 
     const modelPath = await this.ensureLocalModel((pct, detail) => {
       emitProgress({

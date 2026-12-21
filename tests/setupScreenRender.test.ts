@@ -70,8 +70,22 @@ describe('SetupScreen', () => {
     expect(failed).toContain('Try again');
   });
 
+  it('trusts what is installed over an old setup result', () => {
+    const stale = render({}, { transcriptionSetup: { stage: 'ready' } });
+    expect(stale).toContain('Not downloaded');
+    const installed = render(
+      { localModel: { rumbleVenvReady: true, rumbleModelCached: true } },
+      { transcriptionSetup: { stage: 'error', error: 'You are offline.' } }
+    );
+    expect(installed).not.toContain('You are offline.');
+  });
+
   it('handles Intel Macs and low disk space', () => {
-    expect(render({ localModel: { appleSilicon: false } })).toContain('Use Whisper');
+    const intel = { appleSilicon: false };
+    expect(render({ localModel: { ...intel, whisperCliAvailable: true } })).toContain('Use Whisper');
+    const withoutWhisper = render({ localModel: intel });
+    expect(withoutWhisper).toContain('brew install whisper-cpp');
+    expect(withoutWhisper).not.toContain('Use Whisper');
     expect(render({ localModel: { freeDiskGB: 1.2 } })).toContain('Only 1.2 GB is free');
   });
 

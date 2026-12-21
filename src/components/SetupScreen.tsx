@@ -58,7 +58,7 @@ export function describeTranscription(
       warn: true,
       help: `${isRumble ? 'The default speech model needs an Apple Silicon Mac. ' : ''}Whisper needs the free whisper-cpp tool: with Homebrew, run “brew install whisper-cpp”. You can also choose another engine in Settings. Recording works either way.`,
       action: 'settings',
-      actionLabel: 'Settings',
+      actionLabel: 'Choose engine',
     };
   }
   if (isRumble && model.appleSilicon === false) {

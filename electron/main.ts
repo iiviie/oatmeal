@@ -224,8 +224,19 @@ class OatmealApp {
 
         if (rangeHeader) {
           const match = /bytes=(\d*)-(\d*)/.exec(rangeHeader);
-          const start = match && match[1] ? parseInt(match[1], 10) : 0;
-          const end = match && match[2] ? Math.min(parseInt(match[2], 10), fileSize - 1) : fileSize - 1;
+          let start = match && match[1] ? parseInt(match[1], 10) : 0;
+          let end = match && match[2] ? Math.min(parseInt(match[2], 10), fileSize - 1) : fileSize - 1;
+          if (match && !match[1] && match[2]) {
+            // "bytes=-N" means the last N bytes
+            start = Math.max(0, fileSize - parseInt(match[2], 10));
+            end = fileSize - 1;
+          }
+          if (start > end) {
+            return new Response(null, {
+              status: 416,
+              headers: { 'Content-Range': `bytes */${fileSize}` },
+            });
+          }
           const chunkSize = end - start + 1;
           const nodeStream = fs.createReadStream(resolved, { start, end });
           const webStream = Readable.toWeb(nodeStream) as ReadableStream;
@@ -1365,6 +1376,8 @@ class OatmealApp {
       } catch {
         fs.rmSync(target.folderPath, { recursive: true, force: true });
       }
+      this.activeTranscriptions.delete(id);
+      this.activeNotesJobs.delete(id);
       this.broadcastState();
       return true;
     });
@@ -1424,10 +1437,14 @@ class OatmealApp {
     });
   }
 
+  public hasUnsavedRecording(): boolean {
+    return Boolean(this.activeRecording || this.startPromise || this.stopPromise);
+  }
+
   public async shutdown(): Promise<void> {
     this.isQuitting = true;
     this.clearAlertTimers();
-    if (this.activeRecording || this.startPromise || this.stopPromise) {
+    if (this.hasUnsavedRecording()) {
       await Promise.race([
         this.stopActiveRecording(false),
         new Promise((resolve) => setTimeout(resolve, 15_000)),
@@ -1460,8 +1477,17 @@ if (!gotSingleInstanceLock) {
   let shutdownState: 'idle' | 'running' | 'done' = 'idle';
   app.on('before-quit', (e) => {
     if (shutdownState === 'done') return;
+    if (shutdownState === 'running') {
+      e.preventDefault();
+      return;
+    }
+    // Only delay when needed, since preventing a quit also cancels a system logout
+    if (!oatmealApp.hasUnsavedRecording()) {
+      shutdownState = 'done';
+      void oatmealApp.shutdown();
+      return;
+    }
     e.preventDefault();
-    if (shutdownState === 'running') return;
     shutdownState = 'running';
     void oatmealApp
       .shutdown()

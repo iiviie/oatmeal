@@ -92,6 +92,10 @@ it('explains unsupported Macs and common failures in plain words', () => {
   expect(rumbleBlocker('Apple M1', 22)).toMatch(/macOS 14/);
   expect(rumbleBlocker('Apple M1', 24)).toBeNull();
   expect(describeSetupError(new Error('getaddrinfo ENOTFOUND github.com'))).toMatch(/internet/);
+  expect(
+    describeSetupError(new Error('error sending request: invalid peer certificate: UnknownIssuer'))
+  ).toMatch(/network is blocking/);
+  expect(describeSetupError(new Error('Protocol "http:" not supported'))).toMatch(/blocking/);
   expect(describeSetupError(new Error('No space left on device'))).toMatch(/disk space/);
 });
 

@@ -418,6 +418,10 @@ export function describeSetupError(err: unknown): string {
   if (/ENOSPC|no space left/i.test(msg)) {
     return 'Your Mac ran out of disk space. Free up a few GB and try again.';
   }
+  // Before the offline check: uv wraps certificate failures in "error sending request"
+  if (/certificate|UnknownIssuer|SSL|"http:" not supported|timed out/i.test(msg)) {
+    return 'This network is blocking the download. Sign in to the Wi-Fi or try another network, then try again.';
+  }
   if (
     /ENOTFOUND|ECONN|ETIMEDOUT|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|stalled|dns error|error sending request|connection ?error|max retries|LocalEntryNotFound|failed to fetch/i.test(
       msg
@@ -818,11 +822,13 @@ export class TranscriberService {
     }
     if (this.downloadPromise) return this.downloadPromise;
 
-    this.downloadPromise = this.downloadFileWithRedirects(MODEL_URL, target, onProgress).finally(
-      () => {
+    this.downloadPromise = this.downloadFileWithRedirects(MODEL_URL, target, onProgress)
+      .catch((err) => {
+        throw new Error(describeSetupError(err));
+      })
+      .finally(() => {
         this.downloadPromise = null;
-      }
-    );
+      });
     return this.downloadPromise;
   }
 

@@ -74,7 +74,7 @@ function renderInline(
 ): React.ReactNode[] {
   // Matches [label](http url), [mm:ss] or [h:mm:ss], **bold**, `code`, or *italic*
   const tokenRegex =
-    /(\[[^\[\]]+\]\(https?:\/\/[^\s()]+(?:\([^\s()]*\)[^\s()]*)*\)|\[\d{1,3}:\d{2}(?::\d{2})?\]|\*\*[^*]+\*\*|`[^`]+`|\*(?!\s)[^*]+(?<!\s)\*)/gi;
+    /(\[[^\[\]]+\]\(https?:\/\/[^\s()]+(?:\([^\s()]*\)[^\s()]*)*\)|\[\d{1,3}:\d{2}(?::\d{2})?\]|\*{3}[^*]+\*{3}|\*\*(?:[^*]|\*(?!\*))+\*\*|`[^`]+`|\*(?!\s)[^*]+(?<!\s)\*)/gi;
   const parts = text.split(tokenRegex);
 
   return parts.map((part, idx) => {

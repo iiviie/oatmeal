@@ -27,6 +27,12 @@ describe('NotesPanel rendering', () => {
     expect(html).toContain('Jump to 1:02:03');
   });
 
+  it('nests emphasis', () => {
+    expect(render('***both*** **a *b* c**')).toContain(
+      '<strong><em>both</em></strong> <strong>a <em>b</em> c</strong>'
+    );
+  });
+
   it('leaves spaced asterisks alone and never emits raw HTML', () => {
     const html = render('2 * 3 * 4 <img src=x onerror=alert(1)>');
     expect(html).not.toContain('<em>');

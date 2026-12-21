@@ -1,15 +1,27 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Pause, Play, RotateCcw, RotateCw } from 'lucide-react';
 import { AudioTrackMode, RecordingRecord } from '@shared/types';
 import { buildMediaUrl, formatClock } from '../utils/format';
 
 const SPEEDS = [1, 1.25, 1.5, 2] as const;
 
-function resamplePeaks(peaks: number[], targetCount: number): number[] {
+function finitePositive(value: number | undefined): number {
+  return value !== undefined && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+export function clampSeek(sec: number, durationSec: number): number {
+  if (!Number.isFinite(sec)) return 0;
+  const max = finitePositive(durationSec);
+  return Math.max(0, max > 0 ? Math.min(max, sec) : sec);
+}
+
+export function resamplePeaks(peaks: number[], targetCount: number): number[] {
   if (!Array.isArray(peaks) || peaks.length === 0) {
     return new Array(targetCount).fill(0.08);
   }
-  if (peaks.length <= targetCount) return peaks;
+  if (peaks.length <= targetCount) {
+    return peaks.map((p) => (Number.isFinite(p) ? Math.max(0, Math.min(1, p)) : 0));
+  }
   const out: number[] = [];
   const bucketSize = peaks.length / targetCount;
   for (let i = 0; i < targetCount; i++) {
@@ -19,7 +31,7 @@ function resamplePeaks(peaks: number[], targetCount: number): number[] {
     for (let j = start; j < end && j < peaks.length; j++) {
       if (peaks[j] > maxVal) maxVal = peaks[j];
     }
-    out.push(maxVal);
+    out.push(Math.min(1, maxVal));
   }
   return out;
 }
@@ -37,15 +49,23 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
 }) => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const waveRef = useRef<HTMLDivElement | null>(null);
+  const positionRef = useRef(0);
+  const playingRef = useRef(false);
+  const draggingRef = useRef(false);
+  // Position and play state to restore once a newly selected file has loaded
+  const resumeRef = useRef<{ sec: number; play: boolean } | null>(null);
+  const sourceRef = useRef<{ id: string; url: string } | null>(null);
+  const handledSeekRef = useRef<number | null>(null);
 
   const [track, setTrack] = useState<AudioTrackMode>('all');
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState(recording.durationSec || 0);
+  const [duration, setDuration] = useState(finitePositive(recording.durationSec));
   const [speedIdx, setSpeedIdx] = useState(0);
   const [showRemaining, setShowRemaining] = useState(true);
   const [hoverRatio, setHoverRatio] = useState<number | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   // Determine available track files
   const trackAvailability = useMemo(
@@ -56,15 +76,6 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
     }),
     [recording.files]
   );
-
-  // Reset playback state when switching to a different meeting
-  useEffect(() => {
-    setTrack(trackAvailability.all ? 'all' : trackAvailability.mic ? 'mic' : 'system');
-    setIsPlaying(false);
-    setCurrentTime(0);
-    setDuration(recording.durationSec || 0);
-    setHoverRatio(null);
-  }, [recording.id, recording.durationSec, trackAvailability]);
 
   const activeFilePath = useMemo(() => {
     if (track === 'system' && recording.files.system) return recording.files.system;
@@ -84,87 +95,119 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
     return resamplePeaks(raw, 80);
   }, [track, recording.peaks]);
 
-  // Keep playbackRate synced
+  // State broadcasts rebuild every recording object, so only a new id or file counts as a change
+  useLayoutEffect(() => {
+    const audio = audioRef.current;
+    const url = mediaUrl || '';
+    const prev = sourceRef.current;
+    sourceRef.current = { id: recording.id, url };
+    if (!prev || (prev.id === recording.id && prev.url === url)) return;
+
+    setLoadFailed(false);
+    if (prev.id !== recording.id) {
+      audio?.pause();
+      resumeRef.current = null;
+      positionRef.current = 0;
+      playingRef.current = false;
+      draggingRef.current = false;
+      setIsDragging(false);
+      setTrack(trackAvailability.all ? 'all' : trackAvailability.mic ? 'mic' : 'system');
+      setIsPlaying(false);
+      setCurrentTime(0);
+      setDuration(finitePositive(recording.durationSec));
+      setHoverRatio(null);
+    } else {
+      resumeRef.current = { sec: positionRef.current, play: playingRef.current };
+    }
+
+    if (!url && audio) {
+      // Dropping the src attribute alone leaves the old file playing
+      audio.removeAttribute('src');
+      audio.load();
+      resumeRef.current = null;
+      playingRef.current = false;
+      setIsPlaying(false);
+    }
+  }, [recording.id, recording.durationSec, mediaUrl, trackAvailability]);
+
+  // Loading a new file resets playbackRate to defaultPlaybackRate
   useEffect(() => {
     if (audioRef.current) {
+      audioRef.current.defaultPlaybackRate = SPEEDS[speedIdx];
       audioRef.current.playbackRate = SPEEDS[speedIdx];
     }
   }, [speedIdx, mediaUrl]);
 
-  // Sync external seek requests (e.g. clicking a transcript timestamp)
-  useEffect(() => {
-    if (!seekCommand) return;
-    const audio = audioRef.current;
-    if (!audio) return;
-    const clamped = Math.max(0, Math.min(duration || seekCommand.sec, seekCommand.sec));
-    audio.currentTime = clamped;
-    setCurrentTime(clamped);
-    onTimeChange?.(clamped);
-    if (seekCommand.autoplay) {
-      void audio.play();
-    }
-  }, [seekCommand, duration, onTimeChange]);
+  const startPlayback = useCallback((audio: HTMLAudioElement) => {
+    audio.play().catch((err: unknown) => {
+      // AbortError only means a pause or a file switch interrupted the request
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      playingRef.current = false;
+      setIsPlaying(false);
+    });
+  }, []);
 
   const togglePlay = useCallback(() => {
     const audio = audioRef.current;
     if (!audio || !mediaUrl) return;
+    if (resumeRef.current) {
+      const play = !resumeRef.current.play;
+      resumeRef.current.play = play;
+      playingRef.current = play;
+      setIsPlaying(play);
+      return;
+    }
+    if (audio.error) {
+      setLoadFailed(false);
+      resumeRef.current = { sec: positionRef.current, play: true };
+      audio.load();
+      return;
+    }
     if (audio.paused) {
-      void audio.play();
+      startPlayback(audio);
     } else {
       audio.pause();
     }
-  }, [mediaUrl]);
+  }, [mediaUrl, startPlayback]);
 
   const seekTo = useCallback(
     (sec: number) => {
       const audio = audioRef.current;
-      const maxDur = audio && Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : duration;
-      const clamped = Math.max(0, Math.min(maxDur, sec));
-      if (audio) {
+      const clamped = clampSeek(sec, finitePositive(audio?.duration) || duration);
+      if (resumeRef.current) {
+        resumeRef.current.sec = clamped;
+      } else if (audio) {
         audio.currentTime = clamped;
       }
+      positionRef.current = clamped;
       setCurrentTime(clamped);
+      onTimeChange?.(clamped);
     },
-    [duration]
+    [duration, onTimeChange]
   );
 
-  const skipBy = useCallback(
-    (delta: number) => {
-      const audio = audioRef.current;
-      const base = audio ? audio.currentTime : currentTime;
-      seekTo(base + delta);
-    },
-    [currentTime, seekTo]
-  );
+  const skipBy = useCallback((delta: number) => seekTo(positionRef.current + delta), [seekTo]);
+
+  // Sync external seek requests (e.g. clicking a transcript timestamp), once each
+  useEffect(() => {
+    if (!seekCommand || handledSeekRef.current === seekCommand.nonce) return;
+    handledSeekRef.current = seekCommand.nonce;
+    const audio = audioRef.current;
+    if (!audio) return;
+    seekTo(seekCommand.sec);
+    if (!seekCommand.autoplay) return;
+    if (resumeRef.current) {
+      resumeRef.current.play = true;
+    } else if (audio.paused) {
+      startPlayback(audio);
+    }
+  }, [seekCommand, seekTo, startPlayback]);
 
   const switchTrack = useCallback(
     (next: AudioTrackMode) => {
-      if (next === track) return;
-      if (next === 'system' && !trackAvailability.system) return;
-      if (next === 'mic' && !trackAvailability.mic) return;
-
-      const audio = audioRef.current;
-      const savedTime = audio ? audio.currentTime : currentTime;
-      const wasPlaying = audio ? !audio.paused : false;
-
-      setTrack(next);
-
-      requestAnimationFrame(() => {
-        const el = audioRef.current;
-        if (!el) return;
-        const restore = () => {
-          el.currentTime = Math.min(savedTime, el.duration || savedTime);
-          el.playbackRate = SPEEDS[speedIdx];
-          if (wasPlaying) void el.play();
-        };
-        if (el.readyState >= 1) {
-          restore();
-        } else {
-          el.addEventListener('loadedmetadata', restore, { once: true });
-        }
-      });
+      if (trackAvailability[next]) setTrack(next);
     },
-    [track, trackAvailability, currentTime, speedIdx]
+    [trackAvailability]
   );
 
   // Keyboard shortcuts (guarded against inputs!)
@@ -175,11 +218,15 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
         active &&
         (active.tagName === 'INPUT' ||
           active.tagName === 'TEXTAREA' ||
+          active.tagName === 'SELECT' ||
           (active as HTMLElement).isContentEditable)
       ) {
         return;
       }
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (active?.closest('[role="dialog"]')) return;
+      // Let Space press the control that has keyboard focus
+      if (e.code === 'Space' && active?.closest('button, a, [role="button"], [role="tab"]')) return;
 
       if (e.code === 'Space' || e.key.toLowerCase() === 'k') {
         if (e.repeat) return;
@@ -216,7 +263,9 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || !e.isPrimary || !mediaUrl || duration <= 0) return;
     e.currentTarget.setPointerCapture(e.pointerId);
+    draggingRef.current = true;
     setIsDragging(true);
     const ratio = computeRatioFromPointer(e.clientX);
     setHoverRatio(ratio);
@@ -226,16 +275,28 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const ratio = computeRatioFromPointer(e.clientX);
     setHoverRatio(ratio);
-    if (isDragging) {
+    if (draggingRef.current) {
       seekTo(ratio * duration);
     }
   };
 
-  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (isDragging) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-      setIsDragging(false);
-    }
+  // Fires after pointerup and pointercancel alike
+  const handleDragEnd = () => {
+    if (!draggingRef.current) return;
+    draggingRef.current = false;
+    setIsDragging(false);
+    if (!waveRef.current?.matches(':hover')) setHoverRatio(null);
+  };
+
+  const handleSliderKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === 'Home') seekTo(0);
+    else if (e.key === 'End') seekTo(duration);
+    else if (e.key === 'PageUp') skipBy(60);
+    else if (e.key === 'PageDown') skipBy(-60);
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
   };
 
   const progressRatio = duration > 0 ? Math.min(1, Math.max(0, currentTime / duration)) : 0;
@@ -251,17 +312,44 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
         onLoadedMetadata={(e) => {
           const d = e.currentTarget.duration;
           if (Number.isFinite(d) && d > 0) setDuration(d);
+          setLoadFailed(false);
+          const resume = resumeRef.current;
+          resumeRef.current = null;
+          if (resume) {
+            const sec = clampSeek(resume.sec, d);
+            e.currentTarget.currentTime = sec;
+            positionRef.current = sec;
+            setCurrentTime(sec);
+            if (resume.play) startPlayback(e.currentTarget);
+          }
+        }}
+        onError={() => {
+          resumeRef.current = null;
+          playingRef.current = false;
+          setIsPlaying(false);
+          setLoadFailed(true);
         }}
         onTimeUpdate={(e) => {
-          if (!isDragging) {
+          if (!draggingRef.current && !resumeRef.current) {
             const t = e.currentTarget.currentTime;
+            positionRef.current = t;
             setCurrentTime(t);
             onTimeChange?.(t);
           }
         }}
-        onPlay={() => setIsPlaying(true)}
-        onPause={() => setIsPlaying(false)}
-        onEnded={() => setIsPlaying(false)}
+        onPlay={() => {
+          playingRef.current = true;
+          setIsPlaying(true);
+        }}
+        onPause={() => {
+          if (resumeRef.current) return;
+          playingRef.current = false;
+          setIsPlaying(false);
+        }}
+        onEnded={() => {
+          playingRef.current = false;
+          setIsPlaying(false);
+        }}
       />
 
       <div
@@ -272,9 +360,13 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
         aria-valuemin={0}
         aria-valuemax={Math.round(duration)}
         aria-valuenow={Math.round(currentTime)}
+        aria-valuetext={`${formatClock(currentTime)} of ${formatClock(duration)}`}
+        aria-disabled={!mediaUrl || duration <= 0}
+        tabIndex={0}
+        onKeyDown={handleSliderKeyDown}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
+        onLostPointerCapture={handleDragEnd}
         onPointerLeave={() => {
           if (!isDragging) setHoverRatio(null);
         }}
@@ -317,6 +409,11 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
 
       <div className="time-row">
         <span className="tabular">{formatClock(currentTime)}</span>
+        {(loadFailed || !mediaUrl) && (
+          <span role="status">
+            {mediaUrl ? 'Audio file is missing or can’t be played' : 'No audio file'}
+          </span>
+        )}
         <button
           type="button"
           className="time-remaining-btn tabular"
@@ -339,6 +436,7 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
             setSpeedIdx((i) => (i + 1) % SPEEDS.length);
           }}
           title="Cycle playback speed"
+          aria-label={`Playback speed ${currentSpeed}×`}
         >
           {currentSpeed}×
         </button>
@@ -352,6 +450,7 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
               skipBy(-15);
             }}
             title="Back 15s (J)"
+            aria-label="Back 15 seconds"
           >
             <RotateCcw size={17} strokeWidth={1.8} />
           </button>
@@ -363,7 +462,9 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
               e.currentTarget.blur();
               togglePlay();
             }}
+            disabled={!mediaUrl}
             title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
+            aria-label={isPlaying ? 'Pause' : 'Play'}
           >
             {isPlaying ? (
               <Pause size={16} fill="currentColor" strokeWidth={0} />
@@ -380,6 +481,7 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
               skipBy(15);
             }}
             title="Forward 15s (L)"
+            aria-label="Forward 15 seconds"
           >
             <RotateCw size={17} strokeWidth={1.8} />
           </button>
@@ -390,6 +492,7 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
             type="button"
             className={`stem-btn ${track === 'all' ? 'active' : ''}`}
             disabled={!trackAvailability.all}
+            aria-pressed={track === 'all'}
             onClick={(e) => {
               e.currentTarget.blur();
               switchTrack('all');
@@ -402,6 +505,7 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
             type="button"
             className={`stem-btn ${track === 'system' ? 'active' : ''}`}
             disabled={!trackAvailability.system}
+            aria-pressed={track === 'system'}
             onClick={(e) => {
               e.currentTarget.blur();
               switchTrack('system');
@@ -418,6 +522,7 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
             type="button"
             className={`stem-btn ${track === 'mic' ? 'active' : ''}`}
             disabled={!trackAvailability.mic}
+            aria-pressed={track === 'mic'}
             onClick={(e) => {
               e.currentTarget.blur();
               switchTrack('mic');

@@ -16,67 +16,128 @@ export const LiveRecordingView: React.FC<LiveRecordingViewProps> = ({
   onStop,
 }) => {
   const [titleDraft, setTitleDraft] = useState(recording.title);
-  const [elapsed, setElapsed] = useState(recording.elapsedSec);
+  const [elapsed, setElapsed] = useState(() =>
+    Math.floor(Math.max(recording.elapsedSec || 0, (Date.now() - recording.startedAt) / 1000, 0))
+  );
 
   const micBarRef = useRef<HTMLDivElement | null>(null);
   const sysBarRef = useRef<HTMLDivElement | null>(null);
+  const titleFocused = useRef(false);
+  const titleDirty = useRef(false);
+  const titleAtFocus = useRef(recording.title);
+  const saveTitle = useRef<() => void>(() => {});
+  const stopTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [stopping, setStopping] = useState(false);
   const targetLevels = useRef({ mic: 0, sys: 0 });
   const smoothLevels = useRef({ mic: 0.015, sys: 0.015 });
 
+  // A detected meeting title may arrive while the user is typing their own
   useEffect(() => {
-    setTitleDraft(recording.title);
+    if (!titleFocused.current && !titleDirty.current) setTitleDraft(recording.title);
   }, [recording.id, recording.title]);
 
-  // Smooth ~30fps RAF loop updating CSS scaleX directly on DOM refs (zero React 60fps churn)
+  // Draws only while the bars are moving, straight to the DOM to avoid re-rendering
   useEffect(() => {
-    const unsub = window.oatmeal.onAudioLevels((levels: AudioLevels) => {
-      targetLevels.current.mic = levels.mic;
-      targetLevels.current.sys = levels.system;
-      setElapsed(levels.elapsedSec);
-    });
-
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
     let rafId = 0;
     let lastDraw = 0;
+    let lastLevelAt = Date.now();
+
+    const ease = (from: number, target: number) => {
+      const next = reduceMotion.matches
+        ? target
+        : target > from
+          ? from * 0.35 + target * 0.65
+          : from * 0.8 + target * 0.2;
+      return Math.abs(next - target) < 0.002 ? target : next;
+    };
+    const toScale = (level: number) => Math.max(0.015, Math.min(1, level || 0));
 
     const tick = (now: number) => {
-      rafId = requestAnimationFrame(tick);
-      if (now - lastDraw < 33) return;
-      lastDraw = now;
-
-      const tMic = Math.max(0.015, Math.min(1, targetLevels.current.mic));
-      const tSys = Math.max(0.015, Math.min(1, targetLevels.current.sys));
-
-      smoothLevels.current.mic =
-        tMic > smoothLevels.current.mic
-          ? smoothLevels.current.mic * 0.35 + tMic * 0.65
-          : smoothLevels.current.mic * 0.8 + tMic * 0.2;
-
-      smoothLevels.current.sys =
-        tSys > smoothLevels.current.sys
-          ? smoothLevels.current.sys * 0.35 + tSys * 0.65
-          : smoothLevels.current.sys * 0.8 + tSys * 0.2;
-
-      if (micBarRef.current) {
-        micBarRef.current.style.transform = `scaleX(${smoothLevels.current.mic.toFixed(3)})`;
+      rafId = 0;
+      const tMic = toScale(targetLevels.current.mic);
+      const tSys = toScale(targetLevels.current.sys);
+      const smooth = smoothLevels.current;
+      if (now - lastDraw >= 33) {
+        lastDraw = now;
+        smooth.mic = ease(smooth.mic, tMic);
+        smooth.sys = ease(smooth.sys, tSys);
+        if (micBarRef.current) {
+          micBarRef.current.style.transform = `scaleX(${smooth.mic.toFixed(3)})`;
+        }
+        if (sysBarRef.current) {
+          sysBarRef.current.style.transform = `scaleX(${smooth.sys.toFixed(3)})`;
+        }
       }
-      if (sysBarRef.current) {
-        sysBarRef.current.style.transform = `scaleX(${smoothLevels.current.sys.toFixed(3)})`;
-      }
+      if (smooth.mic !== tMic || smooth.sys !== tSys) schedule();
+    };
+    const schedule = () => {
+      if (!rafId) rafId = requestAnimationFrame(tick);
     };
 
-    rafId = requestAnimationFrame(tick);
+    const unsub = window.oatmeal.onAudioLevels((levels: AudioLevels) => {
+      lastLevelAt = Date.now();
+      targetLevels.current.mic = levels.mic;
+      targetLevels.current.sys = levels.system;
+      if (Number.isFinite(levels.elapsedSec)) setElapsed(Math.floor(levels.elapsedSec));
+      schedule();
+    });
+
+    // Drop the bars if levels stop arriving, rather than freezing mid-meter
+    const staleTimer = setInterval(() => {
+      if (Date.now() - lastLevelAt < 1000) return;
+      targetLevels.current.mic = 0;
+      targetLevels.current.sys = 0;
+      schedule();
+    }, 1000);
+
     return () => {
       unsub();
+      clearInterval(staleTimer);
       cancelAnimationFrame(rafId);
     };
   }, []);
 
-  const commitTitle = () => {
+  saveTitle.current = () => {
+    if (!titleDirty.current) return;
+    titleDirty.current = false;
     const trimmed = titleDraft.trim() || 'Untitled recording';
-    setTitleDraft(trimmed);
-    if (trimmed !== recording.title) {
-      onUpdateTitle(trimmed);
+    if (trimmed !== recording.title) onUpdateTitle(trimmed);
+  };
+
+  // Save while typing too: an automatic stop unmounts this view without a blur
+  useEffect(() => {
+    if (!titleDirty.current || !titleDraft.trim()) return;
+    const timer = setTimeout(() => saveTitle.current(), 500);
+    return () => clearTimeout(timer);
+  }, [titleDraft]);
+
+  useEffect(
+    () => () => {
+      if (stopTimer.current) clearTimeout(stopTimer.current);
+    },
+    []
+  );
+
+  const commitTitle = () => {
+    titleFocused.current = false;
+    if (titleDirty.current) {
+      setTitleDraft(titleDraft.trim() || 'Untitled recording');
+      saveTitle.current();
+    } else {
+      setTitleDraft(titleDraft.trim() || recording.title);
     }
+  };
+
+  const handleStop = () => {
+    if (stopTimer.current) return;
+    setStopping(true);
+    // Re-enable if the recording is somehow still running, so it can always be stopped
+    stopTimer.current = setTimeout(() => {
+      stopTimer.current = null;
+      setStopping(false);
+    }, 10_000);
+    onStop();
   };
 
   return (
@@ -99,14 +160,25 @@ export const LiveRecordingView: React.FC<LiveRecordingViewProps> = ({
             className="title-input"
             value={titleDraft}
             placeholder="Untitled meeting"
-            onChange={(e) => setTitleDraft(e.target.value)}
+            aria-label="Recording title"
+            onFocus={() => {
+              titleFocused.current = true;
+              titleAtFocus.current = recording.title;
+            }}
+            onChange={(e) => {
+              titleDirty.current = true;
+              setTitleDraft(e.target.value);
+            }}
             onBlur={commitTitle}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
               if (e.key === 'Enter') {
                 e.currentTarget.blur();
               } else if (e.key === 'Escape') {
-                setTitleDraft(recording.title);
+                titleDirty.current = false;
                 e.currentTarget.blur();
+                setTitleDraft(titleAtFocus.current);
+                if (titleAtFocus.current !== recording.title) onUpdateTitle(titleAtFocus.current);
               }
             }}
           />
@@ -152,13 +224,14 @@ export const LiveRecordingView: React.FC<LiveRecordingViewProps> = ({
             <button
               type="button"
               className="stop-recording-btn"
+              disabled={stopping}
               onClick={(e) => {
                 e.currentTarget.blur();
-                onStop();
+                handleStop();
               }}
             >
               <Square size={11} fill="currentColor" strokeWidth={0} />
-              <span>Stop recording</span>
+              <span>{stopping ? 'Stopping…' : 'Stop recording'}</span>
             </button>
           </div>
         </div>

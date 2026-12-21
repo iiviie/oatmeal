@@ -4,8 +4,9 @@ import { AppSettings, AppStateSnapshot, RecordingRecord } from '@shared/types';
 import { AudioPlayerCard } from './components/AudioPlayerCard';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LiveRecordingView } from './components/LiveRecordingView';
-import { clearNotesDraft, NotesPanel } from './components/NotesPanel';
+import { clearNotesDraft, describeMissingAgent, NotesPanel } from './components/NotesPanel';
 import { SettingsPopover } from './components/SettingsPopover';
+import { SetupScreen } from './components/SetupScreen';
 import { Sidebar } from './components/Sidebar';
 import { SourceIcon } from './components/SourceIcon';
 import { TranscriptPanel } from './components/TranscriptPanel';
@@ -37,6 +38,10 @@ export const App: React.FC = () => {
   const [query, setQuery] = useState('');
   const [errorText, setErrorText] = useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
+  const [setupHidden, setSetupHidden] = useState(false);
+  const [setupReopened, setSetupReopened] = useState(false);
+  const queryRef = useRef('');
+  queryRef.current = query;
   const latestStateRef = useRef<AppStateSnapshot | null>(null);
   const selectedIdRef = useRef<string | null>(null);
   const editingNotesRef = useRef(false);
@@ -83,11 +88,15 @@ export const App: React.FC = () => {
       ) {
         select(next.activeRecording.id);
       } else {
+        const allIds = next.activeRecording ? [...nextIds, next.activeRecording.id] : nextIds;
+        // After a delete during a search, stay within the rows the sidebar shows.
+        const shownIds = filterRecordings(next.recordings, queryRef.current).map((r) => r.id);
+        const gone = current !== null && !allIds.includes(current);
         select(
           reconcileSelection(
             current ?? nextIds[0] ?? null,
             prev.recordings.map((r) => r.id),
-            next.activeRecording ? [...nextIds, next.activeRecording.id] : nextIds
+            gone && shownIds.length > 0 ? shownIds : allIds
           )
         );
       }
@@ -119,11 +128,34 @@ export const App: React.FC = () => {
 
   const isViewingLive = Boolean(activeRecording && selectedId === activeRecording.id);
 
+  const showSetup =
+    state !== null &&
+    !isViewingLive &&
+    (setupReopened || (state.settings.setupCompleted !== true && !setupHidden));
+
+  const hideSetup = useCallback(() => {
+    setSetupReopened(false);
+    setSetupHidden(true);
+  }, []);
+
+  const selectRecording = useCallback(
+    (id: string) => {
+      hideSetup();
+      setSelectedId(id);
+    },
+    [hideSetup]
+  );
+
+  // Once a recording starts, the user needs to land on it when it ends.
+  useEffect(() => {
+    if (activeRecording) hideSetup();
+  }, [activeRecording?.id, hideSetup]);
+
   const selectedRecording: RecordingRecord | null = useMemo(() => {
-    if (isViewingLive) return null;
+    if (isViewingLive || showSetup) return null;
     if (!selectedId) return recordings[0] ?? null;
     return recordings.find((r) => r.id === selectedId) ?? recordings[0] ?? null;
-  }, [isViewingLive, selectedId, recordings]);
+  }, [isViewingLive, showSetup, selectedId, recordings]);
 
   useEffect(() => {
     setTitleDraft(selectedRecording?.title ?? '');
@@ -274,7 +306,7 @@ export const App: React.FC = () => {
           );
           const nextIdx =
             e.key === 'ArrowDown' ? Math.min(ids.length - 1, curIdx + 1) : Math.max(0, curIdx - 1);
-          setSelectedId(ids[nextIdx]);
+          selectRecording(ids[nextIdx]);
         }
       }
     };
@@ -289,6 +321,7 @@ export const App: React.FC = () => {
     activeRecording,
     isViewingLive,
     attempt,
+    selectRecording,
   ]);
 
   if (!state) {
@@ -318,9 +351,21 @@ export const App: React.FC = () => {
   const permNeedsAttention =
     state.permissions.microphone === 'denied' || state.permissions.systemAudio === 'denied';
 
-  const handleUpdateSettings = (patch: Partial<AppSettings>) => {
-    void attempt(window.oatmeal.updateSettings(patch), 'Could not save settings.');
+  // Rejections are shown by the caller, next to the control that failed.
+  const handleUpdateSettings = (patch: Partial<AppSettings>) =>
+    window.oatmeal.updateSettings(patch);
+
+  const handleFinishSetup = () => {
+    hideSetup();
+    if (state.settings.setupCompleted !== true) {
+      void attempt(
+        window.oatmeal.updateSettings({ setupCompleted: true }),
+        'Could not save that setup is done. You can keep using Oatmeal.'
+      );
+    }
   };
+
+  const prepareTranscription = window.oatmeal.prepareTranscription;
 
   return (
     <div className="app-shell">
@@ -331,7 +376,7 @@ export const App: React.FC = () => {
         showSearch={recordings.length > 0}
         activeRecording={activeRecording}
         selectedId={isViewingLive ? activeRecording?.id ?? null : selectedRecording?.id ?? null}
-        onSelect={setSelectedId}
+        onSelect={selectRecording}
         onToggleRecord={() => void handleToggleRecord()}
         watcher={state.watcher}
         settingsOpen={settingsOpen}
@@ -413,7 +458,7 @@ export const App: React.FC = () => {
           </div>
         )}
 
-        {permNeedsAttention && (
+        {permNeedsAttention && !showSetup && (
           <div className="inline-perm-banner">
             <span>
               {state.permissions.microphone === 'denied'
@@ -440,6 +485,24 @@ export const App: React.FC = () => {
               )
             }
             onStop={() => void handleToggleRecord()}
+          />
+        ) : showSetup ? (
+          <SetupScreen
+            settings={state.settings}
+            permissions={state.permissions}
+            localModel={state.localModel}
+            notesAgents={state.notesAgents}
+            transcriptionSetup={state.transcriptionSetup}
+            onRequestPermission={(kind) => window.oatmeal.requestPermission(kind)}
+            onPrepareTranscription={prepareTranscription ? () => prepareTranscription() : undefined}
+            onRefresh={() =>
+              window.oatmeal.refreshSetup
+                ? window.oatmeal.refreshSetup()
+                : window.oatmeal.refreshPermissions()
+            }
+            onUpdateSettings={handleUpdateSettings}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onDone={handleFinishSetup}
           />
         ) : selectedRecording ? (
           <div className="detail-scroll">
@@ -571,7 +634,10 @@ export const App: React.FC = () => {
                                 <span>{copiedContent ? 'Copied' : 'Copy'}</span>
                               </button>
                             )}
-                            {!editingNotes && !isGeneratingNotes && segCount > 0 && (
+                            {!editingNotes &&
+                              !isGeneratingNotes &&
+                              segCount > 0 &&
+                              !describeMissingAgent(state.settings, state.notesAgents) && (
                               <button
                                 type="button"
                                 className={`transcript-action-btn ${!hasNotes ? 'primary' : ''}`}
@@ -676,6 +742,13 @@ export const App: React.FC = () => {
                         <NotesPanel
                           recording={selectedRecording}
                           notesJob={notesJob}
+                          agentSettings={state.settings}
+                          notesAgents={state.notesAgents}
+                          onGetPrompt={
+                            window.oatmeal.getNotesPrompt
+                              ? () => window.oatmeal.getNotesPrompt!(selectedRecording.id)
+                              : undefined
+                          }
                           editing={editingNotes}
                           onSetEditing={setEditingNotes}
                           onSaveNotes={async (md) => {
@@ -696,6 +769,7 @@ export const App: React.FC = () => {
                         <TranscriptPanel
                           recording={selectedRecording}
                           progress={progress}
+                          setup={state.transcriptionSetup}
                           currentTimeSec={playbackTimeSec}
                           onTranscribe={() =>
                             void attempt(
@@ -720,10 +794,18 @@ export const App: React.FC = () => {
               <div className="empty-mark">
                 <AudioLines size={18} strokeWidth={1.75} />
               </div>
-              <h1 className="empty-title">Ready when your next call starts</h1>
+              <h1 className="empty-title">
+                {state.settings.watcherEnabled
+                  ? 'Ready when your next call starts'
+                  : 'No recordings yet'}
+              </h1>
               <p className="empty-body">
-                Oatmeal automatically detects Google Meet calls and Slack Huddles, gives you a 5s
-                heads-up, and captures both sides of the audio locally.
+                {!state.settings.watcherEnabled
+                  ? 'Start a recording yourself, or turn on call detection in Settings.'
+                  : state.settings.autoRecordCountdown
+                    ? `Oatmeal notices Google Meet calls and Slack Huddles, gives you a ${Math.max(3, state.settings.countdownSeconds || 5)}-second heads-up, then records.`
+                    : 'Oatmeal notices Google Meet calls and Slack Huddles. You can also start a recording yourself.'}{' '}
+                Recordings are saved on this Mac and appear in the sidebar.
               </p>
               <button
                 type="button"
@@ -746,6 +828,13 @@ export const App: React.FC = () => {
                     : 'Auto-detection is paused'}
                 </span>
               </div>
+              <button
+                type="button"
+                className="empty-setup-link"
+                onClick={() => setSetupReopened(true)}
+              >
+                Check permissions and setup
+              </button>
             </div>
           </div>
         )}

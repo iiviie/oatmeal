@@ -1,0 +1,154 @@
+/* ── Quick switcher ──────────────────────────────────────────── */
+.palette-scrim {
+  align-items: flex-start;
+  padding-top: 14vh;
+}
+
+.palette {
+  width: 560px;
+  max-width: 100%;
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  background: var(--bg-panel);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+  animation: pop-in 120ms var(--ease);
+}
+
+.palette-input {
+  height: 48px;
+  padding: 0 18px;
+  flex-shrink: 0;
+  border: none;
+  outline: none;
+  background: none;
+  font: inherit;
+  font-size: 15px;
+  color: var(--ink);
+  user-select: text;
+}
+
+.palette-input::placeholder {
+  color: var(--ink-3);
+}
+
+.palette-list {
+  max-height: 468px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.palette-list::-webkit-scrollbar {
+  width: 0;
+}
+
+.palette-group {
+  padding: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.palette-row {
+  min-height: 34px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-radius: var(--radius);
+  font-size: 13px;
+  line-height: 18px;
+  cursor: default;
+  scroll-margin: 6px;
+}
+
+.palette-row[aria-selected='true'] {
+  background: var(--fill);
+}
+
+.palette-icon {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  color: var(--ink-3);
+}
+
+.palette-icon svg {
+  display: block;
+}
+
+.palette-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.palette-label,
+.palette-snippet {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.palette-snippet {
+  color: var(--ink-2);
+}
+
+.palette-text:has(.palette-snippet) {
+  padding: 6px 0;
+}
+
+.palette mark {
+  background: none;
+  color: var(--accent-text);
+}
+
+.palette-aside {
+  flex-shrink: 0;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.palette-row[aria-selected='true'] .palette-aside,
+.palette-row[aria-selected='true'] .palette-icon {
+  color: var(--ink-2);
+}
+
+.palette-empty {
+  padding: 14px 18px 16px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--ink-3);
+}
+
+/* ── Sidebar row: menu and rename ────────────────────────────── */
+.row-menu-anchor {
+  position: fixed;
+  z-index: 60;
+}
+
+.meeting-row.menu-open {
+  background: var(--fill-weak);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.meeting-row.selected.menu-open {
+  background: var(--fill);
+}
+
+.meeting-row.renaming {
+  background: var(--fill-weak);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.meeting-row-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: none;
+  font: inherit;
+  color: var(--ink);
+  user-select: text;
+}

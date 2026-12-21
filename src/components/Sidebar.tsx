@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Headphones, Settings, Square, Users } from 'lucide-react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { FolderOpen, Headphones, Pencil, Settings, Square, Trash2, Users } from 'lucide-react';
 import { ActiveRecordingState, RecordingRecord, WatcherStatus } from '@shared/types';
 import { ActionMenu } from './ActionMenu';
+import { RowMenu } from './RowMenu';
 import {
   formatClock,
   formatDurationShort,
@@ -12,24 +13,101 @@ import {
 
 export const ROOM_HINT = 'Everyone in the room, told apart by voice';
 
-const RecordingRow = React.memo<{
+interface RecordingRowProps {
   rec: RecordingRecord;
   selected: boolean;
   dayKey: string;
+  menuOpen: boolean;
+  renaming: boolean;
   onSelect: (id: string) => void;
-}>(
-  ({ rec, selected, onSelect }) => (
-    <button
-      type="button"
-      className={`meeting-row ${selected ? 'selected' : ''}`}
-      aria-current={selected || undefined}
-      title={`${getSourceLabel(rec.source)} · ${formatDurationShort(rec.durationSec)}`}
-      onClick={() => onSelect(rec.id)}
-    >
-      <span className="meeting-row-title">{rec.title || 'Untitled meeting'}</span>
-      <span className="meeting-row-time tabular">{formatSidebarTime(rec.startedAt)}</span>
-    </button>
-  ),
+  onMenu?: (id: string, at: { x: number; y: number }) => void;
+  onStartRename?: (id: string) => void;
+  /** Null when the title should stay as it was. */
+  onEndRename: (id: string, title: string | null) => void;
+}
+
+const RowTitleInput: React.FC<{
+  title: string;
+  onDone: (title: string | null, byKey: boolean) => void;
+}> = ({ title, onDone }) => {
+  const done = useRef(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    inputRef.current?.focus();
+    inputRef.current?.select();
+  }, []);
+  const finish = (value: string | null, byKey: boolean) => {
+    if (done.current) return;
+    done.current = true;
+    onDone(value, byKey);
+  };
+  return (
+    <input
+      ref={inputRef}
+      className="meeting-row-input"
+      aria-label="Meeting title"
+      defaultValue={title}
+      placeholder="Untitled meeting"
+      spellCheck={false}
+      onBlur={(e) => finish(e.currentTarget.value, false)}
+      onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing) return;
+        if (e.key === 'Enter' || e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          finish(e.key === 'Enter' ? e.currentTarget.value : null, true);
+        }
+      }}
+    />
+  );
+};
+
+const RecordingRow = React.memo<RecordingRowProps>(
+  ({ rec, selected, menuOpen, renaming, onSelect, onMenu, onStartRename, onEndRename }) => {
+    const buttonRef = useRef<HTMLButtonElement>(null);
+    const refocus = useRef(false);
+    useEffect(() => {
+      if (renaming || !refocus.current) return;
+      refocus.current = false;
+      buttonRef.current?.focus();
+    }, [renaming]);
+
+    if (renaming) {
+      return (
+        <div className={`meeting-row renaming ${selected ? 'selected' : ''}`}>
+          <RowTitleInput
+            title={rec.title}
+            onDone={(title, byKey) => {
+              refocus.current = byKey;
+              onEndRename(rec.id, title);
+            }}
+          />
+        </div>
+      );
+    }
+
+    return (
+      <button
+        ref={buttonRef}
+        type="button"
+        className={`meeting-row ${selected ? 'selected' : ''} ${menuOpen ? 'menu-open' : ''}`}
+        aria-current={selected || undefined}
+        title={`${getSourceLabel(rec.source)} · ${formatDurationShort(rec.durationSec)}`}
+        onClick={() => onSelect(rec.id)}
+        onDoubleClick={onStartRename && (() => onStartRename(rec.id))}
+        onContextMenu={
+          onMenu &&
+          ((e) => {
+            e.preventDefault();
+            onMenu(rec.id, { x: e.clientX, y: e.clientY });
+          })
+        }
+      >
+        <span className="meeting-row-title">{rec.title || 'Untitled meeting'}</span>
+        <span className="meeting-row-time tabular">{formatSidebarTime(rec.startedAt)}</span>
+      </button>
+    );
+  },
   // Every state broadcast delivers fresh copies, so compare what the row shows.
   (a, b) =>
     a.rec.id === b.rec.id &&
@@ -39,7 +117,12 @@ const RecordingRow = React.memo<{
     a.rec.durationSec === b.rec.durationSec &&
     a.selected === b.selected &&
     a.dayKey === b.dayKey &&
-    a.onSelect === b.onSelect
+    a.menuOpen === b.menuOpen &&
+    a.renaming === b.renaming &&
+    a.onSelect === b.onSelect &&
+    a.onMenu === b.onMenu &&
+    a.onStartRename === b.onStartRename &&
+    a.onEndRename === b.onEndRename
 );
 
 interface SidebarProps {
@@ -55,6 +138,10 @@ interface SidebarProps {
   watcher: WatcherStatus;
   settingsOpen: boolean;
   onToggleSettings: () => void;
+  /** With these three, meetings get a right-click menu and rename on double-click. */
+  onRename?: (id: string, title: string) => void;
+  onReveal?: (id: string) => void;
+  onDelete?: (id: string) => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -70,8 +157,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
   query,
   onQueryChange,
   showSearch,
+  onRename,
+  onReveal,
+  onDelete,
 }) => {
   const [recordMenuOpen, setRecordMenuOpen] = useState(false);
+  const [rowMenu, setRowMenu] = useState<{ id: string; at: { x: number; y: number } } | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const closeRowMenu = useCallback(() => setRowMenu(null), []);
+  const openRowMenu = useCallback(
+    (id: string, at: { x: number; y: number }) => setRowMenu({ id, at }),
+    []
+  );
+  const onRenameRef = useRef(onRename);
+  useEffect(() => {
+    onRenameRef.current = onRename;
+  });
+  const endRename = useCallback((id: string, title: string | null) => {
+    setRenamingId((current) => (current === id ? null : current));
+    if (title !== null) onRenameRef.current?.(id, title);
+  }, []);
 
   // Re-render after midnight so "Today" does not go stale in an idle window.
   const [dayKey, setDayKey] = useState(() => new Date().toDateString());
@@ -149,6 +254,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
         />
       )}
 
+      {rowMenu && onReveal && onDelete && (
+        <RowMenu
+          label="Meeting"
+          at={rowMenu.at}
+          onClose={closeRowMenu}
+          items={[
+            { label: 'Rename', icon: Pencil, run: () => setRenamingId(rowMenu.id) },
+            { label: 'Show in Finder', icon: FolderOpen, run: () => onReveal(rowMenu.id) },
+            { label: 'Delete', icon: Trash2, danger: true, run: () => onDelete(rowMenu.id) },
+          ]}
+        />
+      )}
+
       {showSearch && (
         <div className="sidebar-search">
           <input
@@ -190,7 +308,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     rec={rec}
                     selected={selectedId === rec.id}
                     dayKey={dayKey}
+                    menuOpen={rowMenu?.id === rec.id}
+                    renaming={renamingId === rec.id}
                     onSelect={onSelect}
+                    onMenu={onRename && onReveal && onDelete && openRowMenu}
+                    onStartRename={onRename && setRenamingId}
+                    onEndRename={endRename}
                   />
                 ))}
               </React.Fragment>

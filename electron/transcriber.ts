@@ -16,6 +16,7 @@ import {
   TranscriptSegment,
   TranscriptionLanguage,
   TranscriptionProgress,
+  TranscriptionSetup,
 } from '../shared/types';
 
 const execFileAsync = promisify(execFile);
@@ -25,6 +26,13 @@ const MODEL_URL =
   'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin';
 const MODEL_SIZE_MB = 574;
 const RUMBLE_MODEL_ID = 'cagataydev/rumble-2-flash-mlx-8bit';
+const RUMBLE_MODEL_BYTES = 726_000_000;
+
+// Checksum from the official release: uv-aarch64-apple-darwin.tar.gz.sha256.
+// Keep in step with scripts/setup-rumble-env.sh.
+const UV_VERSION = '0.14.0';
+const UV_URL = `https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-aarch64-apple-darwin.tar.gz`;
+const UV_SHA256 = '9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1';
 
 const HALLUCINATION_PATTERNS = [
   /^\[[^\]]*\]$/,
@@ -41,6 +49,7 @@ export function findExecutable(name: string): string | null {
     `/opt/homebrew/bin/${name}`,
     `/usr/local/bin/${name}`,
     `/usr/bin/${name}`,
+    path.join(os.homedir(), '.local/bin', name),
   ];
   for (const p of candidates) {
     if (fs.existsSync(p)) return p;
@@ -159,6 +168,19 @@ export function mergeDualStemTranscripts(
 
 // MARK: - Audio Silence Check & 16kHz Preparation
 
+/** afconvert pads its header to 4096 bytes and ffmpeg adds a LIST chunk, so find the data chunk. */
+function wavDataStart(fd: number): number {
+  const head = Buffer.alloc(8192);
+  const n = fs.readSync(fd, head, 0, head.length, 0);
+  let pos = 12;
+  while (pos + 8 <= n) {
+    if (head.toString('latin1', pos, pos + 4) === 'data') return pos + 8;
+    const size = head.readUInt32LE(pos + 4);
+    pos += 8 + size + (size % 2);
+  }
+  return 44;
+}
+
 /**
  * Inspects a 16-bit PCM WAV file using 100ms RMS windows to determine if it contains
  * sustained audible speech/audio (ignoring brief single-sample clicks or digital noise).
@@ -186,7 +208,7 @@ export function hasAudibleEnergy(
     const windowBytes = windowFrames * frameBytes;
     const buf = Buffer.alloc(windowBytes);
 
-    const dataStart = 44;
+    const dataStart = wavDataStart(fd);
     const dataBytes = stat.size - dataStart;
     if (dataBytes <= 0) return false;
 
@@ -232,20 +254,20 @@ export function computeSegmentRMS16kMono(
 ): number {
   if (!fs.existsSync(wavPath)) return 0;
   const stat = fs.statSync(wavPath);
-  const dataStart = 44;
   const sampleRate = 16000;
   const bytesPerFrame = 2;
 
-  const startByte = dataStart + Math.max(0, Math.floor(startSec * sampleRate)) * bytesPerFrame;
-  const endByte = Math.min(
-    stat.size,
-    dataStart + Math.max(Math.floor(startSec * sampleRate) + 1600, Math.ceil(endSec * sampleRate)) * bytesPerFrame
-  );
-  const length = endByte - startByte;
-  if (length <= 0) return 0;
-
   const fd = fs.openSync(wavPath, 'r');
   try {
+    const dataStart = wavDataStart(fd);
+    const startByte = dataStart + Math.max(0, Math.floor(startSec * sampleRate)) * bytesPerFrame;
+    const endByte = Math.min(
+      stat.size,
+      dataStart + Math.max(Math.floor(startSec * sampleRate) + 1600, Math.ceil(endSec * sampleRate)) * bytesPerFrame
+    );
+    const length = endByte - startByte;
+    if (length <= 0) return 0;
+
     const cap = Math.min(length, 16000 * 2 * 60); // cap at 60s sample per segment
     const buf = Buffer.alloc(cap);
     const bytesRead = fs.readSync(fd, buf, 0, cap, startByte);
@@ -274,9 +296,14 @@ async function runTool(
   label: string,
   bin: string,
   args: string[],
-  timeoutMs: number
+  timeoutMs: number,
+  env?: NodeJS.ProcessEnv
 ): Promise<void> {
-  const run = execFileAsync(bin, args, { timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024 });
+  const run = execFileAsync(bin, args, {
+    timeout: timeoutMs,
+    maxBuffer: 32 * 1024 * 1024,
+    env: env ?? process.env,
+  });
   const killChild = () => run.child.kill('SIGKILL');
   process.once('exit', killChild);
   try {
@@ -293,11 +320,21 @@ async function runTool(
   }
 }
 
-async function convertTo16kMonoWav(
-  ffmpegPath: string,
+export async function convertTo16kMonoWav(
+  ffmpegPath: string | null,
   inputWav: string,
   outputWav: string
 ): Promise<void> {
+  if (!ffmpegPath) {
+    // Built into macOS, so recordings convert without Homebrew
+    await runTool(
+      'Audio preparation',
+      '/usr/bin/afconvert',
+      ['-f', 'WAVE', '-d', 'LEI16@16000', '-c', '1', '--mix', inputWav, outputWav],
+      600000
+    );
+    return;
+  }
   await runTool(
     'Audio preparation (ffmpeg)',
     ffmpegPath,
@@ -318,6 +355,88 @@ async function convertTo16kMonoWav(
     ],
     600000
   );
+}
+
+export function splitWav16kMono(wavPath: string, outDir: string, chunkSec: number): string[] {
+  const names: string[] = [];
+  const fd = fs.openSync(wavPath, 'r');
+  try {
+    const buf = Buffer.alloc(chunkSec * 32000);
+    let pos = wavDataStart(fd);
+    for (;;) {
+      const n = fs.readSync(fd, buf, 0, buf.length, pos);
+      if (n < 2) return names;
+      pos += n;
+      const header = Buffer.alloc(44);
+      header.write('RIFF', 0);
+      header.writeUInt32LE(36 + n, 4);
+      header.write('WAVEfmt ', 8);
+      header.writeUInt32LE(16, 16);
+      header.writeUInt16LE(1, 20);
+      header.writeUInt16LE(1, 22);
+      header.writeUInt32LE(16000, 24);
+      header.writeUInt32LE(32000, 28);
+      header.writeUInt16LE(2, 32);
+      header.writeUInt16LE(16, 34);
+      header.write('data', 36);
+      header.writeUInt32LE(n, 40);
+      const name = `chunk_${String(names.length).padStart(4, '0')}.wav`;
+      fs.writeFileSync(path.join(outDir, name), Buffer.concat([header, buf.subarray(0, n)]));
+      names.push(name);
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// MARK: - First-run Setup Helpers
+
+/** Why Rumble cannot run on this Mac, or null when it can. */
+export function rumbleBlocker(
+  cpuModel = os.cpus()[0]?.model || '',
+  darwinMajor = parseInt(os.release(), 10)
+): string | null {
+  if (!cpuModel.includes('Apple')) {
+    return 'Rumble needs a Mac with Apple Silicon (M1 or later). Choose Whisper or Sarvam in Settings instead.';
+  }
+  if (darwinMajor < 23) {
+    return 'Rumble needs macOS 14 or later. Update macOS, or choose Whisper or Sarvam in Settings.';
+  }
+  return null;
+}
+
+export function describeSetupError(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/ENOSPC|no space left/i.test(msg)) {
+    return 'Your Mac ran out of disk space. Free up a few GB and try again.';
+  }
+  if (
+    /ENOTFOUND|ECONN|ETIMEDOUT|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|stalled|dns error|error sending request|connection ?error|max retries|LocalEntryNotFound|failed to fetch/i.test(
+      msg
+    )
+  ) {
+    return 'The download could not finish. Check your internet connection and try again.';
+  }
+  return msg;
+}
+
+export async function verifySha256(filePath: string, expected: string): Promise<void> {
+  const hash = crypto.createHash('sha256');
+  for await (const chunk of fs.createReadStream(filePath)) hash.update(chunk as Buffer);
+  if (hash.digest('hex') !== expected) {
+    fs.rmSync(filePath, { force: true });
+    throw new Error('A downloaded setup file did not match its checksum, so it was deleted. Try again.');
+  }
+}
+
+function dirSize(dir: string): number {
+  try {
+    return fs
+      .readdirSync(dir)
+      .reduce((sum, name) => sum + fs.lstatSync(path.join(dir, name)).size, 0);
+  } catch {
+    return 0;
+  }
 }
 
 // MARK: - Whisper.cpp JSON Output Parser
@@ -451,7 +570,9 @@ export class TranscriberService {
   private readonly modelsDir: string;
   private readonly rumbleVenvDir: string;
   private downloadPromise: Promise<string> | null = null;
-  private rumbleSetupPromise: Promise<string> | null = null;
+  private setupPromise: Promise<void> | null = null;
+  private setupListeners = new Set<(s: TranscriptionSetup) => void>();
+  private lastSetup: TranscriptionSetup = { stage: 'idle' };
 
   constructor(userDataDir: string) {
     this.userDataDir = userDataDir;
@@ -486,21 +607,31 @@ export class TranscriberService {
     }
   }
 
-  public isRumbleModelCached(): boolean {
-    const hfCache = path.join(
+  private getRumbleCacheDir(): string {
+    return path.join(
       os.homedir(),
-      '.cache',
-      'huggingface',
-      'hub',
-      'models--cagataydev--rumble-2-flash-mlx-8bit',
-      'snapshots'
+      '.cache/huggingface/hub/models--cagataydev--rumble-2-flash-mlx-8bit'
     );
+  }
+
+  /** The weights are linked into a snapshot only once fully downloaded. */
+  public isRumbleModelCached(): boolean {
+    const snapshots = path.join(this.getRumbleCacheDir(), 'snapshots');
     try {
-      if (!fs.existsSync(hfCache)) return false;
-      const snaps = fs.readdirSync(hfCache);
-      return snaps.length > 0;
+      return fs
+        .readdirSync(snapshots)
+        .some((snap) => fs.existsSync(path.join(snapshots, snap, 'model.safetensors')));
     } catch {
       return false;
+    }
+  }
+
+  private getFreeDiskGB(): number | undefined {
+    try {
+      const st = fs.statfsSync(this.userDataDir);
+      return Math.round((st.bavail * st.bsize) / 1e8) / 10;
+    } catch {
+      return undefined;
     }
   }
 
@@ -515,39 +646,154 @@ export class TranscriberService {
       modelDownloaded: downloaded,
       modelName: 'Whisper Large v3 Turbo',
       modelSizeMB: MODEL_SIZE_MB,
+      appleSilicon: (os.cpus()[0]?.model || '').includes('Apple'),
+      freeDiskGB: this.getFreeDiskGB(),
     };
   }
 
-  private async ensureRumbleVenv(
-    onStatus: (detail: string) => void
-  ): Promise<string> {
-    const py = this.getRumblePythonPath();
-    if (!this.rumbleSetupPromise && this.isRumbleVenvReady()) return py;
-    if (this.rumbleSetupPromise) return this.rumbleSetupPromise;
+  /**
+   * Installs everything the default engine needs. Reports the 'error' stage and rejects on
+   * failure. Callers that arrive while an install is running join it.
+   */
+  public async prepare(onProgress: (s: TranscriptionSetup) => void): Promise<void> {
+    if (!this.setupPromise) {
+      this.lastSetup = { stage: 'idle' };
+      this.setupPromise = this.runSetup().finally(() => {
+        this.setupPromise = null;
+        this.setupListeners.clear();
+      });
+    } else if (this.lastSetup.stage !== 'idle') {
+      onProgress(this.lastSetup);
+    }
+    this.setupListeners.add(onProgress);
+    return this.setupPromise;
+  }
 
-    this.rumbleSetupPromise = (async () => {
-      const uv = findExecutable('uv');
-      if (!uv) {
-        throw new Error('uv is required to set up Rumble-2-Flash MLX (brew install uv).');
+  private reportSetup(setup: TranscriptionSetup): void {
+    this.lastSetup = setup;
+    for (const listener of this.setupListeners) listener(setup);
+  }
+
+  private async runSetup(): Promise<void> {
+    await Promise.resolve(); // let the first caller subscribe
+    try {
+      const blocker = rumbleBlocker();
+      if (blocker) throw new Error(blocker);
+
+      const needsRuntime = !this.isRumbleVenvReady();
+      const needsModel = !this.isRumbleModelCached();
+      if (needsRuntime || needsModel) {
+        const needGB = needsRuntime ? 3 : 1.5;
+        const freeGB = this.getFreeDiskGB();
+        if (freeGB !== undefined && freeGB < needGB) {
+          throw new Error(
+            `Setup needs about ${needGB} GB of free disk space and this Mac has ${freeGB} GB. Free up space and try again.`
+          );
+        }
       }
-      onStatus('Setting up Rumble-2-Flash MLX runtime (one-time)…');
-      fs.mkdirSync(this.userDataDir, { recursive: true });
-      if (!fs.existsSync(py)) {
-        fs.rmSync(this.rumbleVenvDir, { recursive: true, force: true });
-        await runTool('Rumble setup', uv, ['venv', '--python', '3.12', this.rumbleVenvDir], 600000);
-      }
+      if (needsRuntime) await this.installRumbleRuntime();
+      if (needsModel) await this.downloadRumbleModel();
+      this.reportSetup({ stage: 'ready', progressPct: 100, detail: 'Transcription is ready' });
+    } catch (err) {
+      const error = describeSetupError(err);
+      this.reportSetup({ stage: 'error', error });
+      throw new Error(error);
+    }
+  }
+
+  private async ensureUv(): Promise<{ uv: string; env: NodeJS.ProcessEnv }> {
+    const installed = findExecutable('uv');
+    if (installed) return { uv: installed, env: process.env };
+
+    const toolsDir = path.join(this.userDataDir, 'tools', `uv-${UV_VERSION}`);
+    const uv = path.join(toolsDir, 'uv');
+    // Use uv's own Python: a clean Mac's /usr/bin/python3 only prompts for developer tools
+    const env = { ...process.env, UV_PYTHON_PREFERENCE: 'only-managed' };
+    if (fs.existsSync(uv)) return { uv, env };
+
+    fs.mkdirSync(toolsDir, { recursive: true });
+    const archive = path.join(toolsDir, 'uv.tar.gz');
+    await this.downloadFileWithRedirects(UV_URL, archive, (pct) =>
+      this.reportSetup({
+        stage: 'installing-runtime',
+        progressPct: Math.round(pct * 0.1),
+        detail: 'Downloading the setup tool…',
+      })
+    );
+    await verifySha256(archive, UV_SHA256);
+    // Unpack aside and rename, so an interrupted unpack never leaves a half-written uv
+    const unpackDir = fs.mkdtempSync(path.join(toolsDir, 'unpack-'));
+    try {
       await runTool(
-        'Rumble setup',
-        uv,
-        ['pip', 'install', '--python', py, 'mlx-audio', 'soundfile'],
-        900000
+        'Setup',
+        '/usr/bin/tar',
+        ['-xzf', archive, '-C', unpackDir, '--strip-components', '1'],
+        120000
       );
-      return py;
-    })().finally(() => {
-      this.rumbleSetupPromise = null;
-    });
+      fs.renameSync(path.join(unpackDir, 'uv'), uv);
+    } finally {
+      fs.rmSync(unpackDir, { recursive: true, force: true });
+      fs.rmSync(archive, { force: true });
+    }
+    return { uv, env };
+  }
 
-    return this.rumbleSetupPromise;
+  private async installRumbleRuntime(): Promise<void> {
+    const py = this.getRumblePythonPath();
+    this.reportSetup({
+      stage: 'installing-runtime',
+      progressPct: 0,
+      detail: 'Setting up transcription (one time)…',
+    });
+    fs.mkdirSync(this.userDataDir, { recursive: true });
+    const { uv, env } = await this.ensureUv();
+    if (!fs.existsSync(py)) {
+      this.reportSetup({ stage: 'installing-runtime', progressPct: 10, detail: 'Installing Python…' });
+      fs.rmSync(this.rumbleVenvDir, { recursive: true, force: true });
+      await runTool('Setup', uv, ['venv', '--python', '3.12', this.rumbleVenvDir], 600000, env);
+    }
+    this.reportSetup({
+      stage: 'installing-runtime',
+      progressPct: 30,
+      detail: 'Installing transcription software…',
+    });
+    await runTool(
+      'Setup',
+      uv,
+      ['pip', 'install', '--python', py, 'mlx-audio', 'soundfile'],
+      1800000,
+      env
+    );
+  }
+
+  private async downloadRumbleModel(): Promise<void> {
+    const blobs = path.join(this.getRumbleCacheDir(), 'blobs');
+    const report = () => {
+      const bytes = Math.min(dirSize(blobs), RUMBLE_MODEL_BYTES);
+      this.reportSetup({
+        stage: 'downloading-model',
+        progressPct: Math.min(99, Math.round((bytes / RUMBLE_MODEL_BYTES) * 100)),
+        detail: `Downloading the speech model (${Math.round(bytes / 1e6)} of ${RUMBLE_MODEL_BYTES / 1e6} MB, one time)…`,
+      });
+    };
+    report();
+    const timer = setInterval(report, 1000);
+    try {
+      await runTool(
+        'Speech model download',
+        this.getRumblePythonPath(),
+        [
+          '-c',
+          'import sys; from huggingface_hub import snapshot_download; snapshot_download(sys.argv[1])',
+          RUMBLE_MODEL_ID,
+        ],
+        2 * 3600000,
+        // Plain HTTP writes into the cache as it goes, which is what the progress reads
+        { ...process.env, HF_HUB_DISABLE_PROGRESS_BARS: '1', HF_HUB_DISABLE_XET: '1' }
+      );
+    } finally {
+      clearInterval(timer);
+    }
   }
 
   public async ensureLocalModel(
@@ -625,7 +871,7 @@ export class TranscriberService {
           } catch (e) {
             fs.rmSync(tmpPath, { force: true });
             reject(
-              new Error(`Whisper model download failed: ${(e as Error).message}. Check your connection and try again.`)
+              new Error(`Download failed: ${(e as Error).message}. Check your connection and try again.`)
             );
             return;
           }
@@ -653,9 +899,6 @@ export class TranscriberService {
     emitProgress: (progress: TranscriptionProgress) => void
   ): Promise<TranscriptData> {
     const ffmpegPath = findExecutable('ffmpeg');
-    if (!ffmpegPath) {
-      throw new Error('ffmpeg is required for audio preparation. Install via: brew install ffmpeg');
-    }
 
     // Fail rather than return an empty transcript, which would replace an existing one
     const stems = [recording.files.mic, recording.files.system];
@@ -734,7 +977,7 @@ export class TranscriberService {
   private async runLocalRumbleDualStem(
     recording: RecordingRecord,
     settings: AppSettings,
-    ffmpegPath: string,
+    ffmpegPath: string | null,
     workDir: string,
     hasMic: boolean,
     hasSys: boolean,
@@ -745,13 +988,16 @@ export class TranscriberService {
       throw new Error(`Rumble-2-Flash runner script missing at ${scriptPath}`);
     }
 
-    const pyBin = await this.ensureRumbleVenv((detail) => {
+    await this.prepare((setup) => {
+      if (setup.stage !== 'installing-runtime' && setup.stage !== 'downloading-model') return;
       emitProgress({
         recordingId: recording.id,
         status: 'downloading-model',
-        detail,
+        progressPct: setup.progressPct,
+        detail: setup.detail,
       });
     });
+    const pyBin = this.getRumblePythonPath();
 
     const args = [scriptPath, '--language', settings.transcriptionLanguage, '--model', RUMBLE_MODEL_ID];
     let mic16k: string | undefined;
@@ -772,14 +1018,6 @@ export class TranscriberService {
     const outJson = path.join(workDir, 'rumble_out.json');
     args.push('--out', outJson);
 
-    if (!this.isRumbleModelCached()) {
-      emitProgress({
-        recordingId: recording.id,
-        status: 'downloading-model',
-        detail: 'Downloading Rumble-2-Flash (~726 MB, one-time)…',
-      });
-    }
-
     await new Promise<void>((resolve, reject) => {
       const child = spawn(pyBin, args, {
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -795,7 +1033,7 @@ export class TranscriberService {
 
       const killChild = () => child.kill('SIGKILL');
       process.once('exit', killChild);
-      // The model download prints nothing, so only a very long silence counts as a hang
+      // Loading and long turns print nothing, so only a very long silence counts as a hang
       const idleMs = 45 * 60000;
       let timedOut = false;
       const onIdle = () => {
@@ -900,7 +1138,7 @@ export class TranscriberService {
   private async runLocalWhisperDualStem(
     recording: RecordingRecord,
     settings: AppSettings,
-    ffmpegPath: string,
+    ffmpegPath: string | null,
     workDir: string,
     hasMic: boolean,
     hasSys: boolean,
@@ -909,7 +1147,7 @@ export class TranscriberService {
     const whisperCli = findExecutable('whisper-cli');
     if (!whisperCli) {
       throw new Error(
-        'whisper-cli not found. Install locally with: brew install whisper-cpp'
+        'Whisper is not installed on this Mac. Choose Rumble (Apple Silicon) or Sarvam in Settings, or install it with Homebrew: brew install whisper-cpp'
       );
     }
 
@@ -1022,7 +1260,7 @@ export class TranscriberService {
   private async runSarvamDualStem(
     recording: RecordingRecord,
     settings: AppSettings,
-    ffmpegPath: string,
+    ffmpegPath: string | null,
     workDir: string,
     hasMic: boolean,
     hasSys: boolean,
@@ -1094,7 +1332,7 @@ export class TranscriberService {
   }
 
   private async transcribeStemWithSarvam(
-    ffmpegPath: string,
+    ffmpegPath: string | null,
     inputWav: string,
     chunkDir: string,
     speaker: SpeakerRole,
@@ -1104,38 +1342,11 @@ export class TranscriberService {
   ): Promise<TranscriptSegment[]> {
     fs.mkdirSync(chunkDir, { recursive: true });
     const chunkSec = 25;
-    const pattern = path.join(chunkDir, 'chunk_%04d.wav');
+    const full = path.join(chunkDir, 'full.wav');
+    await convertTo16kMonoWav(ffmpegPath, inputWav, full);
 
     // Split into 25s 16kHz mono chunks (Sarvam REST limit is 30s per call)
-    await runTool(
-      'Audio preparation (ffmpeg)',
-      ffmpegPath,
-      [
-        '-nostdin',
-        '-loglevel',
-        'error',
-        '-y',
-        '-i',
-        inputWav,
-        '-ar',
-        '16000',
-        '-ac',
-        '1',
-        '-c:a',
-        'pcm_s16le',
-        '-f',
-        'segment',
-        '-segment_time',
-        String(chunkSec),
-        pattern,
-      ],
-      600000
-    );
-
-    const files = fs
-      .readdirSync(chunkDir)
-      .filter((f) => f.endsWith('.wav'))
-      .sort();
+    const files = splitWav16kMono(full, chunkDir, chunkSec);
 
     const segments: TranscriptSegment[] = [];
     const mode = language === 'hinglish' ? 'codemix' : 'transcribe';

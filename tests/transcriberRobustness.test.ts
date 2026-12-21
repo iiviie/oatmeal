@@ -7,6 +7,7 @@ import {
   hasAudibleEnergy,
   mergeDualStemTranscripts,
   postToSarvam,
+  rumbleBlocker,
   splitAtPauses,
   TranscriberService,
 } from '../electron/transcriber';
@@ -18,6 +19,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -83,7 +85,7 @@ it('does not treat a venv without its packages as ready', () => {
   expect(service.getLocalModelStatus().rumbleVenvReady).toBe(true);
 });
 
-it.runIf(fs.existsSync('/opt/homebrew/bin/ffmpeg') || fs.existsSync('/usr/local/bin/ffmpeg'))(
+it(
   'fails instead of returning an empty transcript when the audio is gone',
   async () => {
     const recording = { id: 'r', files: { mic: path.join(dir, 'gone.wav') } } as RecordingRecord;
@@ -125,9 +127,16 @@ it('splits a chunk at pauses, and keeps it whole when the timed words do not mat
   expect(splitAtPauses('hi', null, 25)).toEqual([{ startSec: 0, endSec: 25, text: 'hi' }]);
 });
 
-it.runIf(fs.existsSync('/opt/homebrew/bin/ffmpeg') || fs.existsSync('/usr/local/bin/ffmpeg'))(
+it.runIf(rumbleBlocker() === null)(
   'reports why the local model process failed',
   async () => {
+    vi.stubEnv('HOME', dir);
+    const snap = path.join(
+      dir,
+      '.cache/huggingface/hub/models--cagataydev--rumble-2-flash-mlx-8bit/snapshots/abc'
+    );
+    fs.mkdirSync(snap, { recursive: true });
+    fs.writeFileSync(path.join(snap, 'model.safetensors'), '');
     const venv = path.join(dir, 'rumble-venv');
     const site = path.join(venv, 'lib', 'python3.12', 'site-packages');
     fs.mkdirSync(path.join(venv, 'bin'), { recursive: true });

@@ -1271,7 +1271,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(8, 6, 4, 0.6);
+  background: var(--scrim);
   animation: fade-in 120ms ease-out;
   -webkit-app-region: no-drag;
 }
@@ -1279,7 +1279,8 @@
 .settings-sheet {
   width: 460px;
   max-width: 100%;
-  min-height: 356px;
+  /* As tall as the longest section, so changing section never moves it */
+  min-height: 425px;
   max-height: 100%;
   display: flex;
   flex-direction: column;

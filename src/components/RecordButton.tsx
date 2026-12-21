@@ -31,6 +31,7 @@ export const RecordButton: React.FC<RecordButtonProps> = ({
           else onToggleRecord();
         }}
         title={recording ? 'Stop recording (⌘R)' : 'Record'}
+        aria-label={recording ? 'Stop recording' : 'Record'}
         aria-haspopup={hasMenu ? 'menu' : undefined}
         aria-expanded={hasMenu ? menuOpen : undefined}
       >

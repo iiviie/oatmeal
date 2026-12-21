@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { fitBounds } from '../electron/windowState';
 import { RecordingRecord } from '@shared/types';
 import { groupRecordingsByDate } from '../src/utils/format';
-import { DEFAULT_LAYOUT, dragSize, parseLayout, stepTextSize } from '../src/utils/layout';
+import { DEFAULT_LAYOUT, dragSize, parseLayout, snapPlayerHeight, stepTextSize } from '../src/utils/layout';
 
 describe('remembered layout', () => {
   it('survives missing, damaged and out-of-range values', () => {
@@ -23,6 +23,10 @@ describe('remembered layout', () => {
     expect(dragSize(180, 212, 420)).toBe(212);
     expect(dragSize(100, 212, 420)).toBeNull();
     expect(dragSize(900, 212, 420)).toBe(420);
+  });
+
+  it('never leaves the player between one row and two', () => {
+    expect([60, 80, 100, 130].map(snapPlayerHeight)).toEqual([60, 72, 116, 130]);
   });
 
   it('steps the text size and returns to the default', () => {

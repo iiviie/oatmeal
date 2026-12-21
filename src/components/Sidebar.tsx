@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { FolderOpen, Pencil, Settings, Trash2 } from 'lucide-react';
+import { FolderOpen, Pencil, Settings, Trash2, X } from 'lucide-react';
 import { ActiveRecordingState, RecordingRecord, WatcherStatus } from '@shared/types';
 import { DayHeading, type DayFilter } from './Calendar';
 import { RecordButton } from './RecordButton';
@@ -259,23 +259,38 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {showSearch && (
         <div className="sidebar-search">
-          <input
-            id="recording-search"
-            className="field"
-            type="search"
-            value={query}
-            placeholder="Search"
-            aria-label="Search titles, notes and transcripts"
-            title="Search titles, notes and transcripts (⌘F)"
-            onChange={(e) => onQueryChange(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') {
-                e.preventDefault();
-                if (query) onQueryChange('');
-                else e.currentTarget.blur();
-              }
-            }}
-          />
+          <div className="search-field">
+            <input
+              id="recording-search"
+              className="field"
+              type="search"
+              value={query}
+              placeholder="Search"
+              aria-label="Search titles, notes and transcripts"
+              title="Search titles, notes and transcripts (⌘F)"
+              onChange={(e) => onQueryChange(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  if (query) onQueryChange('');
+                  else e.currentTarget.blur();
+                }
+              }}
+            />
+            {query && (
+              <button
+                type="button"
+                className="icon-btn search-clear"
+                aria-label="Clear search"
+                onClick={() => {
+                  onQueryChange('');
+                  document.getElementById('recording-search')?.focus();
+                }}
+              >
+                <X size={13} strokeWidth={2} />
+              </button>
+            )}
+          </div>
           {days.toggle}
         </div>
       )}

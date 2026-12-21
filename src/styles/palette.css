@@ -35,7 +35,7 @@
 }
 
 .palette-list {
-  max-height: 468px;
+  max-height: 560px;
   min-height: 0;
   overflow-y: auto;
 }

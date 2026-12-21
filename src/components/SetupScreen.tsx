@@ -180,9 +180,8 @@ export function describeNotes(settings: AppSettings, agents: NotesAgentAvailabil
     };
   }
   return {
-    why: byHand,
+    why: 'Optional. Needs Codex or Claude Code.',
     status: provider === 'auto' ? 'Automatic: none found' : `${info[provider].name} not found`,
-    help: 'Install Codex or Claude Code to have them written for you.',
     action: 'recheck',
     actionLabel: 'Check again',
   };

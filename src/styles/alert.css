@@ -16,7 +16,7 @@ body.alert-body #alert-root {
 }
 
 .alert-pill {
-  width: 344px;
+  width: 400px;
   height: 64px;
   border-radius: var(--radius-lg);
   background: var(--bg-panel);

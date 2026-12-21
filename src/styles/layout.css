@@ -48,7 +48,7 @@
 .sidebar-hidden .topbar .column {
   width: auto;
   --side: calc((100% - min(var(--column-w), 100% - 2 * var(--gutter))) / 2);
-  margin: 0 var(--side) 0 max(var(--side), 216px);
+  margin: 0 var(--side) 0 max(var(--side), 160px);
 }
 
 .record-menu-anchor.in-topbar {
@@ -299,5 +299,52 @@
 /* The list fades out above Settings instead of being cut through a word */
 .sidebar-list {
   padding-bottom: 24px;
-  mask-image: linear-gradient(#000 calc(100% - 28px), transparent);
+  mask-image: linear-gradient(transparent, #000 14px, #000 calc(100% - 28px), transparent);
+}
+
+/* Beside the hidden sidebar's button only the dot fits without pushing the tabs away */
+.topbar-start .record-btn {
+  width: 28px;
+  padding: 0;
+  gap: 0;
+  font-size: 0;
+}
+
+/* The controls give way before the waveform does */
+.player {
+  container-type: inline-size;
+}
+
+@container (max-width: 590px) {
+  .player:not(.tall) .player-time.end {
+    display: none;
+  }
+}
+
+.settings-sheet .field::placeholder {
+  color: var(--ink-2);
+}
+
+.search-field {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.search-field .field {
+  width: 100%;
+  padding-right: 30px;
+}
+
+.search-field .field::-webkit-search-cancel-button {
+  appearance: none;
+}
+
+.search-clear {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 24px;
+  height: 24px;
+  color: var(--ink-3);
 }

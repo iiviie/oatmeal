@@ -50,7 +50,7 @@ describe('SetupScreen', () => {
     for (const text of ['Microphone', 'System audio', 'Browser access', '726 MB', 'none found']) {
       expect(html).toContain(text);
     }
-    expect(html).toContain('copy a prompt');
+    expect(html).toContain('Needs Codex or Claude Code');
     expect(html).toContain('Recordings stay on this Mac');
     expect(html).toMatch(/<button type="button" class="btn primary">Start using Oatmeal/);
   });

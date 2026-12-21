@@ -189,8 +189,8 @@ export const LiveRecordingView: React.FC<LiveRecordingViewProps> = ({
             }}
           />
 
-          <p className="detail-meta" title={`Started ${formatTimeOfDay(recording.startedAt)}`}>
-            {getSourceLabel(recording.source)}
+          <p className="detail-meta" title={getSourceLabel(recording.source)}>
+            {formatTimeOfDay(recording.startedAt)}
           </p>
         </div>
 

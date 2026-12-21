@@ -1,6 +1,9 @@
 import React, { useRef } from 'react';
 import { dragSize } from '../utils/layout';
 
+/** Large enough to cross the player's jump between one row and two. */
+const STEP = 24;
+
 interface PaneResizerProps {
   /** 'x' resizes a pane on the left, 'y' a pane at the bottom. */
   axis: 'x' | 'y';
@@ -65,7 +68,7 @@ export const PaneResizer: React.FC<PaneResizerProps> = ({
       onKeyDown={(e) => {
         const [less, more] = axis === 'x' ? ['ArrowLeft', 'ArrowRight'] : ['ArrowDown', 'ArrowUp'];
         if (e.key === less || e.key === more) {
-          onResize(Math.min(max, Math.max(min, size + (e.key === more ? 16 : -16))));
+          onResize(Math.min(max, Math.max(min, size + (e.key === more ? STEP : -STEP))));
         } else if (e.key === 'Enter') {
           onReset();
         } else {

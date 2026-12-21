@@ -489,7 +489,7 @@ class OatmealApp {
 
   private createAlertWindow(): void {
     const workArea = screen.getPrimaryDisplay().workArea;
-    const frameW = 368;
+    const frameW = 424;
     const frameH = 92;
     const x = workArea.x + workArea.width - frameW - 4;
     const y = workArea.y + 4;
@@ -535,7 +535,7 @@ class OatmealApp {
     if (!this.alertWindow || this.alertWindow.isDestroyed()) return;
     const cursorDisplay = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
     const workArea = (cursorDisplay || screen.getPrimaryDisplay()).workArea;
-    const frameW = 368;
+    const frameW = 424;
     const x = workArea.x + workArea.width - frameW - 4;
     const y = workArea.y + 4;
     this.alertWindow.setPosition(x, y, false);

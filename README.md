@@ -101,6 +101,8 @@ You can preview the top-right countdown flow anytime without joining a call: use
 
 ## Keyboard Shortcuts
 
+Drag the edge of the sidebar or the player to resize it, drag it shut to hide it, or double-click it for the default size. Right-click a meeting to rename, show or delete it.
+
 | Shortcut | Action |
 |---|---|
 | `Space` / `K` | Play / Pause |
@@ -109,6 +111,10 @@ You can preview the top-right countdown flow anytime without joining a call: use
 | `1` / `2` / `3` | Switch audio track (`All` / `System` / `Mic`) |
 | `↑` / `↓` | Select previous / next meeting |
 | `⌘R` | Start / Stop manual recording |
+| `⌘K` | Go to a meeting, something said in one, or an action |
+| `⌘F` / `⌘D` | Search the list / open the calendar |
+| `⌘\` / `⌘J` | Show or hide the sidebar / the player |
+| `⌘+` / `⌘-` / `⌘0` | Bigger, smaller or default reading text |
 | `⌘,` | Open Settings |
 | `⌘⇧F` | Reveal audio stems in Finder |
 | `⌘⌫` | Delete selected recording (moves to Trash) |

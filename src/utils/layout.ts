@@ -3,6 +3,8 @@ import { useCallback, useEffect, useState } from 'react';
 export const SIDEBAR = { min: 212, max: 420, reset: 248 };
 export const PLAYER = { min: 56, max: 168, reset: 56 };
 export const TEXT_SIZES = [13, 14, 15, 16, 18, 20];
+/** From this height the waveform has a row of its own. */
+export const PLAYER_TALL = 116;
 const DEFAULT_TEXT = 15;
 export const LOOKS = ['oat', 'graphite'] as const;
 export type Look = (typeof LOOKS)[number];
@@ -53,11 +55,17 @@ export function parseLayout(raw: string | null): Layout {
   return {
     sidebarWidth: within(stored.sidebarWidth, SIDEBAR),
     sidebarHidden: stored.sidebarHidden === true,
-    playerHeight: within(stored.playerHeight, PLAYER),
+    playerHeight: snapPlayerHeight(within(stored.playerHeight, PLAYER)),
     playerHidden: stored.playerHidden === true,
     textSize: TEXT_SIZES.includes(stored.textSize as number) ? stored.textSize! : DEFAULT_TEXT,
     look: LOOKS.includes(stored.look as Look) ? stored.look! : 'oat',
   };
+}
+
+/** Between one row and two the waveform would be squashed, so the drag jumps across. */
+export function snapPlayerHeight(height: number): number {
+  if (height <= 72 || height >= PLAYER_TALL) return height;
+  return height < 94 ? 72 : PLAYER_TALL;
 }
 
 export function stepTextSize(current: number, step: -1 | 0 | 1): number {

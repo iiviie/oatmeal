@@ -400,10 +400,14 @@ export const AudioPlayerCard: React.FC<AudioPlayerCardProps> = ({
 
   return (
     <>
-    {collapsed && isPlaying && (
+    {collapsed && (isPlaying || currentTime > 0) && (
       <div className="mini-player">
-        <button type="button" className="icon-btn" onClick={togglePlay} title="Pause (Space)" aria-label="Pause">
-          <Pause size={13} fill="currentColor" strokeWidth={0} />
+        <button type="button" className="icon-btn" onClick={togglePlay} title={isPlaying ? 'Pause (Space)' : 'Play (Space)'} aria-label={isPlaying ? 'Pause' : 'Play'}>
+          {isPlaying ? (
+            <Pause size={13} fill="currentColor" strokeWidth={0} />
+          ) : (
+            <Play size={13} fill="currentColor" strokeWidth={0} className="play-icon-nudge" />
+          )}
         </button>
         <span className="tabular">{formatClock(currentTime)}</span>
       </div>

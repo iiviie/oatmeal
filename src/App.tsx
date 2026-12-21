@@ -39,7 +39,7 @@ import {
   getSourceLabel,
   reconcileSelection,
 } from './utils/format';
-import { PLAYER, SIDEBAR, stepTextSize, useLayout } from './utils/layout';
+import { PLAYER, PLAYER_TALL, SIDEBAR, snapPlayerHeight, stepTextSize, useLayout } from './utils/layout';
 
 const VIEW_KEYS: Record<string, ViewCommand> = {
   '\\': 'toggle-sidebar',
@@ -1012,7 +1012,7 @@ export const App: React.FC = () => {
                 seekCommand={seekCommand}
                 onTimeChange={setPlaybackTimeSec}
                 collapsed={layout.playerHidden}
-                tall={layout.playerHeight >= 96}
+                tall={layout.playerHeight >= PLAYER_TALL}
                 resizer={
                   <PaneResizer
                     axis="y"
@@ -1021,7 +1021,9 @@ export const App: React.FC = () => {
                     min={PLAYER.min}
                     max={PLAYER.max}
                     hidden={layout.playerHidden}
-                    onResize={(h) => updateLayout({ playerHidden: false, playerHeight: h })}
+                    onResize={(h) =>
+                      updateLayout({ playerHidden: false, playerHeight: snapPlayerHeight(h) })
+                    }
                     onHide={(h) => updateLayout({ playerHidden: true, playerHeight: h })}
                     onReset={() => updateLayout({ playerHeight: PLAYER.reset })}
                   />

@@ -8,7 +8,7 @@ export type TranscriptionProvider = 'local-rumble' | 'local-whisper' | 'sarvam';
 
 export type TranscriptionLanguage = 'hinglish' | 'en' | 'hi';
 
-export type NotesAgentProvider = 'codex' | 'claude' | 'webhook' | 'off';
+export type NotesAgentProvider = 'auto' | 'codex' | 'claude' | 'webhook' | 'off';
 
 export interface NotesGenerationProgress {
   recordingId: string;
@@ -20,6 +20,16 @@ export interface NotesGenerationProgress {
 export interface NotesAgentAvailability {
   codexAvailable: boolean;
   claudeAvailable: boolean;
+  /** Undefined when sign-in could not be determined. */
+  codexSignedIn?: boolean;
+  claudeSignedIn?: boolean;
+}
+
+export interface TranscriptionSetup {
+  stage: 'idle' | 'installing-runtime' | 'downloading-model' | 'ready' | 'error';
+  progressPct?: number;
+  detail?: string;
+  error?: string;
 }
 
 export interface TranscriptSegment {
@@ -149,6 +159,7 @@ export interface AppSettings {
   notesAgentProvider: NotesAgentProvider;
   notesModel: string;
   notesWebhookUrl: string;
+  setupCompleted?: boolean;
 }
 
 export interface LocalModelStatus {
@@ -159,6 +170,8 @@ export interface LocalModelStatus {
   modelDownloaded: boolean;
   modelName: string;
   modelSizeMB: number;
+  appleSilicon?: boolean;
+  freeDiskGB?: number;
 }
 
 export interface WatcherStatus {
@@ -187,6 +200,7 @@ export interface AppStateSnapshot {
   notesAgents: NotesAgentAvailability;
   activeTranscriptions: Record<string, TranscriptionProgress>;
   activeNotesJobs: Record<string, NotesGenerationProgress>;
+  transcriptionSetup?: TranscriptionSetup;
 }
 
 export interface OatmealBridge {
@@ -205,6 +219,12 @@ export interface OatmealBridge {
   transcribeRecording: (id: string) => Promise<TranscriptData | null>;
   saveNotes: (id: string, markdown: string) => Promise<RecordingRecord | null>;
   generateNotes: (id: string) => Promise<RecordingRecord | null>;
+  /** Installs the selected engine's runtime and model ahead of the first meeting. */
+  prepareTranscription?: () => Promise<void>;
+  /** Re-checks CLIs, tools and permissions. */
+  refreshSetup?: () => Promise<void>;
+  /** Full notes prompt with transcript, for pasting into any AI chat. */
+  getNotesPrompt?: (id: string) => Promise<string | null>;
   // Alert window actions
   cancelCountdown: () => Promise<void>;
   startCountdownNow: () => Promise<void>;

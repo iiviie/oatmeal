@@ -1,14 +1,22 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AudioLines, Check, Copy, FolderOpen, Pencil, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
 import { AppSettings, AppStateSnapshot, RecordingRecord } from '@shared/types';
 import { AudioPlayerCard } from './components/AudioPlayerCard';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { LiveRecordingView } from './components/LiveRecordingView';
 import { NotesPanel } from './components/NotesPanel';
 import { SettingsPopover } from './components/SettingsPopover';
 import { Sidebar } from './components/Sidebar';
 import { SourceIcon } from './components/SourceIcon';
 import { TranscriptPanel } from './components/TranscriptPanel';
-import { formatClock, formatDateRange, formatDurationLong, getSourceLabel } from './utils/format';
+import {
+  filterRecordings,
+  formatClock,
+  formatDateRange,
+  formatDurationLong,
+  getSourceLabel,
+  reconcileSelection,
+} from './utils/format';
 
 export const App: React.FC = () => {
   const [state, setState] = useState<AppStateSnapshot | null>(null);
@@ -26,36 +34,85 @@ export const App: React.FC = () => {
     autoplay?: boolean;
   } | null>(null);
 
+  const [query, setQuery] = useState('');
+  const [errorText, setErrorText] = useState<string | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const latestStateRef = useRef<AppStateSnapshot | null>(null);
+  const selectedIdRef = useRef<string | null>(null);
+  const editingNotesRef = useRef(false);
+  const titleInputRef = useRef<HTMLInputElement>(null);
+  const cancelTitleRef = useRef(false);
+  const recordBusyRef = useRef(false);
+  const deleteBusyRef = useRef(false);
+  selectedIdRef.current = selectedId;
+  editingNotesRef.current = editingNotes;
+
+  const attempt = useCallback(async (action: Promise<unknown>, message: string) => {
+    try {
+      await action;
+      return true;
+    } catch (err) {
+      console.error(message, err);
+      setErrorText(message);
+      return false;
+    }
+  }, []);
+
   useEffect(() => {
     let mounted = true;
-    void window.oatmeal.getState().then((initial) => {
-      if (!mounted) return;
-      setState(initial);
-      if (initial.activeRecording) {
-        setSelectedId(initial.activeRecording.id);
-      } else if (initial.recordings.length > 0) {
-        setSelectedId(initial.recordings[0].id);
+    const select = (id: string | null) => {
+      selectedIdRef.current = id;
+      setSelectedId(id);
+    };
+    const apply = (next: AppStateSnapshot) => {
+      const prev = latestStateRef.current;
+      latestStateRef.current = next;
+      const current = selectedIdRef.current;
+      const nextIds = next.recordings.map((r) => r.id);
+      // Switching away would throw away an unsaved title or notes draft.
+      const isEditing =
+        editingNotesRef.current ||
+        (titleInputRef.current !== null && document.activeElement === titleInputRef.current);
+
+      if (!prev) {
+        select(next.activeRecording?.id ?? nextIds[0] ?? null);
+      } else if (
+        next.activeRecording &&
+        prev.activeRecording?.id !== next.activeRecording.id &&
+        !isEditing
+      ) {
+        select(next.activeRecording.id);
+      } else {
+        select(
+          reconcileSelection(
+            current ?? nextIds[0] ?? null,
+            prev.recordings.map((r) => r.id),
+            next.activeRecording ? [...nextIds, next.activeRecording.id] : nextIds
+          )
+        );
       }
-    });
+      setState(next);
+    };
 
     const unsub = window.oatmeal.onStateChange((next) => {
-      setState((prev) => {
-        // Auto-focus newly started recording
-        if (next.activeRecording && prev?.activeRecording?.id !== next.activeRecording.id) {
-          setSelectedId(next.activeRecording.id);
-        } else if (prev?.activeRecording && !next.activeRecording && next.recordings.length > 0) {
-          // Recording just finished -> select the newest saved item
-          setSelectedId(next.recordings[0].id);
-        }
-        return next;
-      });
+      if (mounted) apply(next);
     });
+    window.oatmeal
+      .getState()
+      .then((initial) => {
+        // A broadcast that arrived first is newer than this reply.
+        if (mounted && !latestStateRef.current) apply(initial);
+      })
+      .catch((err) => {
+        console.error('Could not load recordings', err);
+        if (mounted) setErrorText('Could not load your recordings.');
+      });
 
     return () => {
       mounted = false;
       unsub();
     };
-  }, []);
+  }, [loadAttempt]);
 
   const recordings = state?.recordings ?? [];
   const activeRecording = state?.activeRecording ?? null;
@@ -81,47 +138,85 @@ export const App: React.FC = () => {
   }, [selectedRecording?.id]);
 
   useEffect(() => {
-    if (selectedRecording) {
+    if (selectedRecording && document.activeElement !== titleInputRef.current) {
       setTitleDraft(selectedRecording.title);
     }
   }, [selectedRecording?.title]);
 
+  useEffect(() => setCopiedContent(false), [detailTab]);
+
+  const visibleRecordings = useMemo(
+    () => filterRecordings(recordings, query),
+    [recordings, query]
+  );
+
   const handleToggleRecord = useCallback(async () => {
-    if (activeRecording) {
-      const saved = await window.oatmeal.stopRecording();
-      if (saved) setSelectedId(saved.id);
-    } else {
-      const started = await window.oatmeal.startManualRecording();
-      if (started) setSelectedId(started.id);
+    if (recordBusyRef.current) return;
+    recordBusyRef.current = true;
+    try {
+      if (activeRecording) {
+        const saved = await window.oatmeal.stopRecording();
+        if (saved && selectedIdRef.current === activeRecording.id) setSelectedId(saved.id);
+      } else {
+        const started = await window.oatmeal.startManualRecording();
+        if (started) setSelectedId(started.id);
+      }
+    } catch (err) {
+      console.error('Recording toggle failed', err);
+      setErrorText(
+        activeRecording ? 'Could not stop the recording.' : 'Could not start recording.'
+      );
+    } finally {
+      recordBusyRef.current = false;
     }
   }, [activeRecording]);
 
   const handleCommitTitle = useCallback(async () => {
     if (!selectedRecording) return;
+    if (cancelTitleRef.current) {
+      cancelTitleRef.current = false;
+      setTitleDraft(selectedRecording.title);
+      return;
+    }
     const trimmed = titleDraft.trim() || 'Untitled meeting';
     setTitleDraft(trimmed);
     if (trimmed !== selectedRecording.title) {
-      await window.oatmeal.renameRecording(selectedRecording.id, trimmed);
+      const ok = await attempt(
+        window.oatmeal.renameRecording(selectedRecording.id, trimmed),
+        'Could not rename this recording.'
+      );
+      if (!ok && selectedIdRef.current === selectedRecording.id) {
+        setTitleDraft(selectedRecording.title);
+      }
     }
-  }, [selectedRecording, titleDraft]);
+  }, [selectedRecording, titleDraft, attempt]);
 
   const handleDelete = useCallback(async () => {
-    if (!selectedRecording) return;
-    const idx = recordings.findIndex((r) => r.id === selectedRecording.id);
-    const nextFallback = recordings[idx + 1]?.id ?? recordings[idx - 1]?.id ?? null;
-    await window.oatmeal.deleteRecording(selectedRecording.id);
+    if (!selectedRecording || deleteBusyRef.current) return;
+    deleteBusyRef.current = true;
+    // The state broadcast moves the selection to a neighbour once the recording is gone.
+    await attempt(
+      window.oatmeal.deleteRecording(selectedRecording.id),
+      'Could not delete this recording.'
+    );
+    deleteBusyRef.current = false;
     setConfirmDeleteOpen(false);
-    setSelectedId(nextFallback);
-  }, [selectedRecording, recordings]);
+  }, [selectedRecording, attempt]);
+
+  const handleSeekTo = useCallback((sec: number) => {
+    setSeekCommand({ sec, nonce: Date.now(), autoplay: true });
+  }, []);
 
   // Global dashboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing) return;
       const active = document.activeElement;
       const isEditing =
         active &&
         (active.tagName === 'INPUT' ||
           active.tagName === 'TEXTAREA' ||
+          active.tagName === 'SELECT' ||
           (active as HTMLElement).isContentEditable);
 
       if (e.key === 'Escape') {
@@ -136,9 +231,24 @@ export const App: React.FC = () => {
         return;
       }
 
+      if (settingsOpen || confirmDeleteOpen) return;
+
+      if (e.metaKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
+        const search = document.getElementById('recording-search') as HTMLInputElement | null;
+        if (search) {
+          e.preventDefault();
+          search.focus();
+          search.select();
+        }
+        return;
+      }
+
       if (e.metaKey && e.shiftKey && e.key.toLowerCase() === 'f' && selectedRecording) {
         e.preventDefault();
-        void window.oatmeal.revealInFinder(selectedRecording.folderPath);
+        void attempt(
+          window.oatmeal.revealInFinder(selectedRecording.folderPath),
+          'Could not open Finder.'
+        );
         return;
       }
 
@@ -150,42 +260,73 @@ export const App: React.FC = () => {
 
       if (!isEditing && !e.metaKey && !e.ctrlKey && !e.altKey) {
         if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-          if (recordings.length === 0) return;
+          const ids = visibleRecordings.map((r) => r.id);
+          if (activeRecording) ids.unshift(activeRecording.id);
+          if (ids.length === 0) return;
           e.preventDefault();
-          const curIdx = selectedRecording
-            ? recordings.findIndex((r) => r.id === selectedRecording.id)
-            : -1;
+          const curIdx = ids.indexOf(
+            isViewingLive ? activeRecording!.id : selectedRecording?.id ?? ''
+          );
           const nextIdx =
-            e.key === 'ArrowDown'
-              ? Math.min(recordings.length - 1, curIdx + 1)
-              : Math.max(0, curIdx - 1);
-          setSelectedId(recordings[nextIdx].id);
+            e.key === 'ArrowDown' ? Math.min(ids.length - 1, curIdx + 1) : Math.max(0, curIdx - 1);
+          setSelectedId(ids[nextIdx]);
         }
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [confirmDeleteOpen, settingsOpen, selectedRecording, recordings]);
+  }, [
+    confirmDeleteOpen,
+    settingsOpen,
+    selectedRecording,
+    visibleRecordings,
+    activeRecording,
+    isViewingLive,
+    attempt,
+  ]);
 
   if (!state) {
-    return <div className="app-shell" />;
+    return (
+      <div className="app-shell">
+        {errorText && (
+          <div className="empty-stage" role="alert">
+            <div className="empty-card">
+              <p className="empty-body">{errorText}</p>
+              <button
+                type="button"
+                className="empty-cta"
+                onClick={() => {
+                  setErrorText(null);
+                  setLoadAttempt((n) => n + 1);
+                }}
+              >
+                Try again
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
   }
 
   const permNeedsAttention =
     state.permissions.microphone === 'denied' || state.permissions.systemAudio === 'denied';
 
   const handleUpdateSettings = (patch: Partial<AppSettings>) => {
-    void window.oatmeal.updateSettings(patch);
+    void attempt(window.oatmeal.updateSettings(patch), 'Could not save settings.');
   };
 
   return (
     <div className="app-shell">
       <Sidebar
-        recordings={recordings}
+        recordings={visibleRecordings}
+        query={query}
+        onQueryChange={setQuery}
+        showSearch={recordings.length > 0}
         activeRecording={activeRecording}
         selectedId={isViewingLive ? activeRecording?.id ?? null : selectedRecording?.id ?? null}
-        onSelect={(id) => setSelectedId(id)}
+        onSelect={setSelectedId}
         onToggleRecord={() => void handleToggleRecord()}
         watcher={state.watcher}
         settingsOpen={settingsOpen}
@@ -201,7 +342,10 @@ export const App: React.FC = () => {
                 className="topbar-action"
                 onClick={(e) => {
                   e.currentTarget.blur();
-                  void window.oatmeal.revealInFinder(selectedRecording.folderPath);
+                  void attempt(
+                    window.oatmeal.revealInFinder(selectedRecording.folderPath),
+                    'Could not open Finder.'
+                  );
                 }}
                 title="Reveal audio stems in Finder (⌘⇧F)"
               >
@@ -228,13 +372,14 @@ export const App: React.FC = () => {
         {confirmDeleteOpen && selectedRecording && (
           <>
             <div className="popover-backdrop" onClick={() => setConfirmDeleteOpen(false)} />
-            <div className="delete-popover" role="dialog" aria-label="Confirm delete">
+            <div className="delete-popover" role="dialog" aria-modal="true" aria-label="Confirm delete">
               <div className="delete-popover-title">Delete this recording?</div>
               <div className="delete-popover-sub">Audio stems will be moved to Trash.</div>
               <div className="delete-popover-actions">
                 <button
                   type="button"
                   className="btn-ghost"
+                  autoFocus
                   onClick={() => setConfirmDeleteOpen(false)}
                 >
                   Cancel
@@ -249,6 +394,15 @@ export const App: React.FC = () => {
               </div>
             </div>
           </>
+        )}
+
+        {errorText && (
+          <div className="inline-perm-banner" role="alert">
+            <span>{errorText}</span>
+            <button type="button" className="inline-perm-link" onClick={() => setErrorText(null)}>
+              Dismiss
+            </button>
+          </div>
         )}
 
         {permNeedsAttention && (
@@ -271,7 +425,12 @@ export const App: React.FC = () => {
         {isViewingLive && activeRecording ? (
           <LiveRecordingView
             recording={activeRecording}
-            onUpdateTitle={(t) => void window.oatmeal.updateActiveTitle(t)}
+            onUpdateTitle={(t) =>
+              void attempt(
+                window.oatmeal.updateActiveTitle(t),
+                'Could not rename this recording.'
+              )
+            }
             onStop={() => void handleToggleRecord()}
           />
         ) : selectedRecording ? (
@@ -290,28 +449,36 @@ export const App: React.FC = () => {
                 </div>
 
                 <input
+                  ref={titleInputRef}
                   type="text"
                   className="title-input"
+                  aria-label="Recording title"
                   value={titleDraft}
                   placeholder="Untitled meeting"
                   onChange={(e) => setTitleDraft(e.target.value)}
                   onBlur={() => void handleCommitTitle()}
                   onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return;
                     if (e.key === 'Enter') {
                       e.currentTarget.blur();
                     } else if (e.key === 'Escape') {
-                      setTitleDraft(selectedRecording.title);
+                      cancelTitleRef.current = true;
                       e.currentTarget.blur();
                     }
                   }}
                 />
               </header>
 
-              <AudioPlayerCard
-                recording={selectedRecording}
-                seekCommand={seekCommand}
-                onTimeChange={setPlaybackTimeSec}
-              />
+              <ErrorBoundary
+                resetKey={selectedRecording.id}
+                message="This recording's audio player could not be shown."
+              >
+                <AudioPlayerCard
+                  recording={selectedRecording}
+                  seekCommand={seekCommand}
+                  onTimeChange={setPlaybackTimeSec}
+                />
+              </ErrorBoundary>
 
               {(() => {
                 const progress = state.activeTranscriptions[selectedRecording.id];
@@ -322,7 +489,7 @@ export const App: React.FC = () => {
                   progress.status !== 'error';
                 const isGeneratingNotes = notesJob?.status === 'generating';
                 const hasNotes = Boolean(selectedRecording.notes?.markdown?.trim());
-                const segCount = selectedRecording.transcript?.segments.length ?? 0;
+                const segCount = selectedRecording.transcript?.segments?.length ?? 0;
 
                 const handleCopyActive = async () => {
                   if (detailTab === 'notes' && hasNotes) {
@@ -384,7 +551,7 @@ export const App: React.FC = () => {
                                 className="transcript-action-btn"
                                 onClick={(e) => {
                                   e.currentTarget.blur();
-                                  void handleCopyActive();
+                                  void attempt(handleCopyActive(), 'Could not copy.');
                                 }}
                                 title="Copy Markdown notes"
                               >
@@ -402,7 +569,10 @@ export const App: React.FC = () => {
                                 className={`transcript-action-btn ${!hasNotes ? 'primary' : ''}`}
                                 onClick={(e) => {
                                   e.currentTarget.blur();
-                                  void window.oatmeal.generateNotes(selectedRecording.id);
+                                  void attempt(
+                                    window.oatmeal.generateNotes(selectedRecording.id),
+                                    'Could not generate notes.'
+                                  );
                                 }}
                                 title="Generate meeting notes using your configured agent"
                               >
@@ -447,7 +617,7 @@ export const App: React.FC = () => {
                                 className="transcript-action-btn"
                                 onClick={(e) => {
                                   e.currentTarget.blur();
-                                  void handleCopyActive();
+                                  void attempt(handleCopyActive(), 'Could not copy.');
                                 }}
                                 title="Copy full transcript"
                               >
@@ -465,7 +635,10 @@ export const App: React.FC = () => {
                                 className={`transcript-action-btn ${!selectedRecording.transcript ? 'primary' : ''}`}
                                 onClick={(e) => {
                                   e.currentTarget.blur();
-                                  void window.oatmeal.transcribeRecording(selectedRecording.id);
+                                  void attempt(
+                                    window.oatmeal.transcribeRecording(selectedRecording.id),
+                                    'Could not transcribe this recording.'
+                                  );
                                 }}
                                 title="Transcribe audio with speaker attribution (You / Them)"
                               >
@@ -487,38 +660,45 @@ export const App: React.FC = () => {
                       </div>
                     </div>
 
-                    {detailTab === 'notes' ? (
-                      <NotesPanel
-                        recording={selectedRecording}
-                        notesJob={notesJob}
-                        editing={editingNotes}
-                        onSetEditing={setEditingNotes}
-                        onSaveNotes={async (md) => {
-                          await window.oatmeal.saveNotes(selectedRecording.id, md);
-                        }}
-                        onGenerateNotes={() =>
-                          void window.oatmeal.generateNotes(selectedRecording.id)
-                        }
-                        onOpenSettings={() => setSettingsOpen(true)}
-                        onSeekTo={(sec) =>
-                          setSeekCommand({ sec, nonce: Date.now(), autoplay: true })
-                        }
-                      />
-                    ) : (
-                      <TranscriptPanel
-                        recording={selectedRecording}
-                        progress={progress}
-                        currentTimeSec={playbackTimeSec}
-                        onTranscribe={() =>
-                          void window.oatmeal.transcribeRecording(selectedRecording.id)
-                        }
-                        onSeekTo={(sec) =>
-                          setSeekCommand({ sec, nonce: Date.now(), autoplay: true })
-                        }
-                        onOpenSettings={() => setSettingsOpen(true)}
-                        hideHeader
-                      />
-                    )}
+                    <ErrorBoundary
+                      resetKey={`${selectedRecording.id}-${detailTab}`}
+                      message="This content could not be shown. The files are still on disk."
+                    >
+                      {detailTab === 'notes' ? (
+                        <NotesPanel
+                          recording={selectedRecording}
+                          notesJob={notesJob}
+                          editing={editingNotes}
+                          onSetEditing={setEditingNotes}
+                          onSaveNotes={async (md) => {
+                            await window.oatmeal.saveNotes(selectedRecording.id, md);
+                          }}
+                          onGenerateNotes={() =>
+                            void attempt(
+                              window.oatmeal.generateNotes(selectedRecording.id),
+                              'Could not generate notes.'
+                            )
+                          }
+                          onOpenSettings={() => setSettingsOpen(true)}
+                          onSeekTo={handleSeekTo}
+                        />
+                      ) : (
+                        <TranscriptPanel
+                          recording={selectedRecording}
+                          progress={progress}
+                          currentTimeSec={playbackTimeSec}
+                          onTranscribe={() =>
+                            void attempt(
+                              window.oatmeal.transcribeRecording(selectedRecording.id),
+                              'Could not transcribe this recording.'
+                            )
+                          }
+                          onSeekTo={handleSeekTo}
+                          onOpenSettings={() => setSettingsOpen(true)}
+                          hideHeader
+                        />
+                      )}
+                    </ErrorBoundary>
                   </section>
                 );
               })()}
@@ -569,8 +749,12 @@ export const App: React.FC = () => {
         localModel={state.localModel}
         notesAgents={state.notesAgents}
         onUpdateSettings={handleUpdateSettings}
-        onRequestPermission={(kind) => void window.oatmeal.requestPermission(kind)}
-        onOpenFolder={() => void window.oatmeal.openRecordingsFolder()}
+        onRequestPermission={(kind) => 
+          void attempt(window.oatmeal.requestPermission(kind), 'Could not request access.')
+        }
+        onOpenFolder={() => 
+          void attempt(window.oatmeal.openRecordingsFolder(), 'Could not open the folder.')
+        }
       />
     </div>
   );

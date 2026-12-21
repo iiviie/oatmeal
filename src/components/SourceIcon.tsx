@@ -14,6 +14,7 @@ export const SourceIcon: React.FC<SourceIconProps> = ({ source, size = 13 }) => 
     case 'slack-huddle':
       return <Headphones size={size} strokeWidth={1.75} />;
     case 'manual':
+    default:
       return <Mic size={size} strokeWidth={1.75} />;
   }
 };

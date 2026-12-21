@@ -27,6 +27,9 @@ const api: OatmealBridge = {
   saveNotes: (id: string, markdown: string) =>
     ipcRenderer.invoke('oatmeal:save-notes', id, markdown),
   generateNotes: (id: string) => ipcRenderer.invoke('oatmeal:generate-notes', id),
+  prepareTranscription: () => ipcRenderer.invoke('oatmeal:prepare-transcription'),
+  refreshSetup: () => ipcRenderer.invoke('oatmeal:refresh-setup'),
+  getNotesPrompt: (id: string) => ipcRenderer.invoke('oatmeal:get-notes-prompt', id),
   cancelCountdown: () => ipcRenderer.invoke('oatmeal:cancel-countdown'),
   startCountdownNow: () => ipcRenderer.invoke('oatmeal:start-countdown-now'),
   stopFromAlert: () => ipcRenderer.invoke('oatmeal:stop-from-alert'),
